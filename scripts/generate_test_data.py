@@ -891,6 +891,11 @@ def generate(
         "tables_metadata":  tables_df,
         "columns_metadata": columns_df,
         "permissions_cache": permissions_df,
+        "namespace_permissions_cache": pd.DataFrame(
+            [(CATALOG, None, "SELECT_ALL_USERS", "USE CATALOG")]
+            + [(CATALOG, DEPT_SCHEMAS[dept], DEPT_PRINCIPALS[dept], "USE SCHEMA") for dept in depts],
+            columns=["catalog_name", "schema_name", "principal", "privilege"],
+        ),
         "lineage_cache":    lineage_df,
         "object_tags":      tags_df,
         "data_quality_cache": dq_df,

@@ -2,6 +2,84 @@ import pandas as pd
 from unittest.mock import patch, MagicMock
 from src.ui.cards.health import _render_priority_actions, render_health
 
+
+def test_health_hides_schemas_without_grants_and_counts_visible_tables_once(monkeypatch):
+    import duckdb
+    from streamlit.testing.v1 import AppTest
+    from src.db.duckdb_adapter import _to_duckdb_sql
+
+    def dashboard(groups):
+        from src.ui.cards.health import render_health
+        render_health(groups)
+
+    with duckdb.connect() as db:
+        db.execute("ATTACH ':memory:' AS data_governance")
+        db.execute("CREATE SCHEMA data_governance.dictionary_cache")
+        db.execute("""CREATE TABLE data_governance.dictionary_cache.tables_metadata AS
+            SELECT * FROM (VALUES
+                ('catalog.finance.ledger', 'catalog', 'finance', 'ledger', 'Documented'),
+                ('catalog.finance.budget', 'catalog', 'finance', 'budget', NULL),
+                ('catalog.finance.payroll', 'catalog', 'finance', 'payroll', NULL),
+                ('catalog.hr.public_table', 'catalog', 'hr', 'public_table', NULL),
+                ('other.finance.other_table', 'other', 'finance', 'other_table', NULL)
+            ) AS t(full_name, catalog_name, schema_name, table_name, comment)
+        """)
+        db.execute("""CREATE TABLE data_governance.dictionary_cache.permissions_cache AS
+            SELECT * FROM (VALUES
+                ('catalog.finance.ledger', 'health_finance'),
+                ('catalog.finance.ledger', 'SELECT_ALL_USERS'),
+                ('catalog.finance.budget', 'SELECT_ALL_USERS'),
+                ('catalog.finance.payroll', 'health_hr'),
+                ('catalog.hr.public_table', 'SELECT_ALL_USERS'),
+                ('other.finance.other_table', 'health_finance')
+            ) AS t(table_full_name, principal)
+        """)
+        db.execute("""CREATE TABLE data_governance.dictionary_cache.namespace_permissions_cache AS
+            SELECT * FROM (VALUES
+                ('catalog', NULL, 'health_catalog', 'USE CATALOG'),
+                ('catalog', 'finance', 'health_finance', 'USE SCHEMA'),
+                ('catalog', NULL, 'health_hr', 'USE SCHEMA'),
+                ('other', 'finance', 'health_finance', 'USE SCHEMA')
+            ) AS t(catalog_name, schema_name, principal, privilege)
+        """)
+        db.execute("""CREATE TABLE data_governance.dictionary_cache.columns_metadata AS
+            SELECT full_name AS table_full_name, comment
+            FROM data_governance.dictionary_cache.tables_metadata
+        """)
+
+        def run_sql(sql, params, *, cache):
+            assert not cache
+            return db.execute(*_to_duckdb_sql(sql, params)).fetchdf()
+
+        monkeypatch.setenv("DEMO_DATA", "false")
+        monkeypatch.setattr("src.ui.cards.health.run_query", run_sql)
+        finance = AppTest.from_function(dashboard, args=(("health_catalog", "health_finance"),)).run()
+        assert not finance.exception and not finance.error
+        assert finance.dataframe[0].value[["schema_name", "total"]].values.tolist() == [["finance", 2]]
+        assert [button.key for button in finance.button] == ["health_fix_catalog.finance.budget"]
+        assert any("1 of 2 defined" in md.value for md in finance.markdown)
+
+        hr = AppTest.from_function(dashboard, args=(("health_catalog", "health_hr"),)).run()
+        assert not hr.exception and not hr.error
+        assert set(hr.dataframe[0].value["schema_name"]) == {"finance", "hr"}
+
+        no_schema = AppTest.from_function(dashboard, args=(("health_catalog",),)).run()
+        assert not no_schema.exception and not no_schema.error
+        assert not no_schema.dataframe and not no_schema.button
+
+        db.execute("""
+            DELETE FROM data_governance.dictionary_cache.namespace_permissions_cache
+            WHERE principal = 'health_finance' AND catalog_name = 'catalog'
+        """)
+        finance.run()
+        assert not finance.error and not finance.dataframe and not finance.button
+
+        db.execute("DROP TABLE data_governance.dictionary_cache.namespace_permissions_cache")
+        finance.run()
+        assert not finance.exception and not finance.dataframe and not finance.button
+        assert finance.error[0].value == "Could not load health metrics."
+
+
 def test_render_priority_actions_empty():
     with patch("src.ui.cards.health.st.markdown"), \
          patch("src.ui.cards.health.st.success") as mock_success:
@@ -31,7 +109,6 @@ def test_render_health_metrics_happy_path():
          patch("src.ui.cards.health._get_column_health_stats") as mock_col_stats, \
          patch("src.ui.cards.health._get_undocumented_priority") as mock_undoc, \
          patch("src.ui.cards.health._render_health_hero_metrics") as mock_hero, \
-         patch("src.ui.cards.health._render_zero_result_alerts") as mock_alerts, \
          patch("src.ui.cards.health._render_schema_coverage") as mock_schema, \
          patch("src.ui.cards.health._render_priority_actions") as mock_priority, \
          patch("src.ui.cards.health.st.columns") as mock_columns:
@@ -57,7 +134,6 @@ def test_render_health_metrics_happy_path():
         assert metrics_arg.n_col_desc == 50
         assert metrics_arg.n_cols == 100
 
-        mock_alerts.assert_called_once()
         mock_schema.assert_called_once()
         mock_priority.assert_called_once()
 
@@ -108,29 +184,12 @@ def test_render_schema_coverage_with_data():
         _render_schema_coverage(df)
         mock_dataframe.assert_called_once()
 
-def test_render_zero_result_alerts_empty():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[]):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-
-def test_render_zero_result_alerts_with_data():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[{"query": "q", "search_count": 5, "first_seen": "2023-01-01", "last_seen": "2023-01-02"}]), \
-         patch("src.ui.cards.health.st.dataframe") as mock_dataframe, \
-         patch("src.ui.cards.health.st.markdown"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-        mock_dataframe.assert_called_once()
-
-def test_render_zero_result_alerts_exception():
-    with patch("src.analytics.get_zero_result_alerts", side_effect=Exception("DB Error")):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-
 def test_get_table_health_stats_demo():
     from src.ui.cards.health import _get_table_health_stats
     with patch("src.ui.cards.health.is_demo_mode", return_value=True):
-        df = _get_table_health_stats(("cat1",))
-        assert not df.empty
+        df = _get_table_health_stats(("finance_group",))
+        assert df[["schema_name", "total"]].values.tolist() == [["analytics", 2]]
+        assert _get_table_health_stats(("hr_group",)).empty
 
 def test_get_table_health_stats_db():
     from src.ui.cards.health import _get_table_health_stats
@@ -175,128 +234,6 @@ def test_get_column_health_stats_db_empty():
         mock_run.return_value = pd.DataFrame()
         res = _get_column_health_stats(("cat1",))
         assert res == (0, 0)
-
-def test_render_zero_result_alerts_html_format():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "2023-01-01", "last_seen": "2023-01-02"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown") as mock_markdown, \
-         patch("src.ui.cards.health.st.dataframe"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-        # Verify the alert HTML was rendered
-        assert len(mock_markdown.mock_calls) > 0
-        call_args = mock_markdown.mock_calls[0].args[0]
-        assert "background:rgba(184, 54, 42, 0.08)" in call_args
-
-
-def test_render_zero_result_alerts_with_bad_date():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "invalid_date", "last_seen": "invalid_date"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-
-
-def test_render_zero_result_alerts_with_none_date():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": None, "last_seen": None}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-
-def test_render_zero_result_alerts_with_date_formatting():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "2023-01-01T10:00:00Z", "last_seen": "2023-01-02T10:00:00Z"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe") as mock_df, \
-         patch("src.ui.cards.health.t", return_value="%Y-%m-%d"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-        # Verify the dates were formatted
-        assert len(mock_df.mock_calls) > 0
-        df_arg = mock_df.mock_calls[0].args[0]
-        assert df_arg.iloc[0]['first_seen'] == "2023-01-01"
-        assert df_arg.iloc[0]['last_seen'] == "2023-01-02"
-
-
-def test_render_zero_result_alerts_with_date_formatting_real_t():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "2023-01-01T10:00:00Z", "last_seen": "2023-01-02T10:00:00Z"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-
-
-def test_render_zero_result_alerts_with_date_formatting_real_test():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "2023-01-01T10:00:00Z", "last_seen": "2023-01-02T10:00:00Z"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe") as mock_df, \
-         patch("src.ui.cards.health.t", side_effect=lambda k: "%Y-%m-%d" if k == "health.alert_date_format" else k):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-        # Verify the dates were formatted
-        assert len(mock_df.mock_calls) > 0
-        df_arg = mock_df.mock_calls[0].args[0]
-        assert df_arg.iloc[0]['first_seen'] == "2023-01-01"
-        assert df_arg.iloc[0]['last_seen'] == "2023-01-02"
-
-
-def test_render_zero_result_alerts_with_bad_date_format():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "invalid_date", "last_seen": "invalid_date"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe") as mock_df, \
-         patch("src.ui.cards.health.t", side_effect=lambda k: "%Y-%m-%d" if k == "health.alert_date_format" else k):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-        # Verify the dates were formatting gracefully degraded to fallback
-        assert len(mock_df.mock_calls) > 0
-        df_arg = mock_df.mock_calls[0].args[0]
-        assert df_arg.iloc[0]['first_seen'] == "invalid_date"
-        assert df_arg.iloc[0]['last_seen'] == "invalid_date"
-
-
-def test_render_zero_result_alerts_with_nat():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "NaT", "last_seen": "NaT"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown"), \
-         patch("src.ui.cards.health.st.dataframe") as mock_df, \
-         patch("src.ui.cards.health.t", side_effect=lambda k: "%Y-%m-%d" if k == "health.alert_date_format" else k):
-        from src.ui.cards.health import _render_zero_result_alerts
-        _render_zero_result_alerts()
-        assert len(mock_df.mock_calls) > 0
-        df_arg = mock_df.mock_calls[0].args[0]
-        assert df_arg.iloc[0]['first_seen'] == "NaT"
-        assert df_arg.iloc[0]['last_seen'] == "NaT"
-
-
-def test_render_zero_result_alerts_with_html_escaping():
-    with patch("src.analytics.get_zero_result_alerts", return_value=[
-        {"query": "q", "search_count": 5, "first_seen": "2023-01-01", "last_seen": "2023-01-02"}
-    ]), \
-         patch("src.ui.cards.health.st.markdown") as mock_markdown, \
-         patch("src.ui.cards.health.st.dataframe"):
-        from src.ui.cards.health import _render_zero_result_alerts
-        with patch("src.ui.cards.health.t", side_effect=lambda k, **kwargs: f"Mocked {k}"):
-            _render_zero_result_alerts()
-
-            assert len(mock_markdown.mock_calls) > 0
-            call_args = mock_markdown.mock_calls[0].args[0]
-            assert "Mocked health.steward_alert_title" in call_args
-            assert "Mocked health.steward_alert_body" in call_args
-
 
 def test_priority_actions_button_click():
     import streamlit as st

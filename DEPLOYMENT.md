@@ -90,6 +90,13 @@ solve different problems. See `docs/runbooks/sync-worker.md` for the
 daemon's operations runbook (healthz, queue inspection, common failure
 modes).
 
+**Health dashboard access.** Health coverage and priority actions require
+cached catalog, schema, and table access. Run the metadata sync after upgrading
+an existing deployment to populate `namespace_permissions_cache`. The sync
+identity needs visibility of the Unity Catalog grants for the catalogs it
+indexes. Grant principals must match the group IDs in the app's authenticated
+session. Health omits schemas when the required grants are unavailable.
+
 ### Populating secrets
 
 Create the application secret from literal values:

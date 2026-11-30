@@ -167,7 +167,7 @@ elif current_tab == "glossary":
 elif current_tab == "discovery":
     render_discovery(query_groups)
 elif current_tab == "health":
-    render_health(query_groups)
+    render_health(groups)
 elif current_tab == "pipelines":
     render_pipelines_page()
 elif current_tab == "admin":

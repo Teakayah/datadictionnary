@@ -1,4 +1,4 @@
-"""Health dashboard — catalog-wide metadata coverage metrics.
+"""Health dashboard — metadata coverage for accessible schemas and tables.
 
 Renders the "/health" tab. Pure read-only views: documentation coverage,
 column completeness, schema-level rollups, and a priority-actions list of
@@ -18,7 +18,7 @@ import streamlit as st
 from src.ui.cards._shared import _render_empty_state
 
 from src.config import CATALOG_CACHE, SCHEMA_CACHE, is_demo_mode
-from src.db.queries import run_query
+from src.db.queries import _build_auth_filters, run_query
 from src.i18n import t, format_number
 from src.personalization import is_power_user
 
@@ -32,83 +32,110 @@ class HealthMetrics:
     n_cols: int
 
 
-@st.cache_data(ttl="1h", show_spinner=False)
+def _visible_health_tables(groups: tuple) -> tuple[str, dict]:
+    group_ph, params = _build_auth_filters(groups)
+    cache = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    return f"""
+        WITH visible_tables AS (
+            SELECT m.full_name, m.catalog_name, m.schema_name, m.table_name, m.comment
+            FROM {cache}.tables_metadata m
+            WHERE EXISTS (
+                SELECT 1 FROM {cache}.namespace_permissions_cache g
+                WHERE g.catalog_name = m.catalog_name AND g.schema_name IS NULL
+                  AND g.privilege IN ('USE CATALOG', 'ALL PRIVILEGES')
+                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
+            )
+            AND EXISTS (
+                SELECT 1 FROM {cache}.namespace_permissions_cache g
+                WHERE g.catalog_name = m.catalog_name
+                  AND (g.schema_name = m.schema_name OR g.schema_name IS NULL)
+                  AND g.privilege IN ('USE SCHEMA', 'ALL PRIVILEGES')
+                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
+            )
+            AND EXISTS (
+                SELECT 1 FROM {cache}.permissions_cache p
+                WHERE p.table_full_name = m.full_name
+                  AND (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
+            )
+        )
+    """, params  # nosec B608
+
+
+def _demo_health_tables(groups: tuple) -> pd.DataFrame:
+    from src.demo.data import _DEMO_GRANTS, _DEMO_SCHEMA_GROUPS, _DEMO_TABLES
+
+    principals = set(groups) | {"SELECT_ALL_USERS"}
+    visible = [
+        row.full_name for row in _DEMO_TABLES.itertuples(index=False)
+        if principals.intersection(_DEMO_SCHEMA_GROUPS.get((row.catalog_name, row.schema_name), ()))
+        and row.full_name in _DEMO_GRANTS
+        and principals.intersection(_DEMO_GRANTS[row.full_name]["principal"])
+    ]
+    return _DEMO_TABLES[_DEMO_TABLES["full_name"].isin(visible)]
+
+
 def _get_table_health_stats(groups: tuple) -> pd.DataFrame:
     """Fetch table-level coverage stats grouped by schema with SQL push-down."""
     if is_demo_mode():
-        from src.demo.data import _DEMO_TABLES
-        # ⚡ Bolt: Replace .agg(lambda) with vectorized boolean mask grouping for ~10% faster conditional counting
-        mask = _DEMO_TABLES['table_description'].notna() & (_DEMO_TABLES['table_description'].str.strip() != '')
-        res = _DEMO_TABLES.groupby('schema_name').agg(total=('table_name', 'count'))
-        res['described'] = mask.groupby(_DEMO_TABLES['schema_name']).sum()
-        return res.reset_index()
+        tables = _demo_health_tables(groups)
+        described = tables["table_description"].fillna("").str.strip().ne("")
+        return tables.assign(described=described).groupby(
+            ["catalog_name", "schema_name"], as_index=False,
+        ).agg(total=("full_name", "count"), described=("described", "sum"))
 
-    group_ph = ", ".join(f"%(g_{i})s" for i in range(len(groups))) if groups else "''"
-    params = {f"g_{i}": g for i, g in enumerate(groups)}
-
-    # ⚡ Bolt: No redundant caching opportunity exists here. The project enforces SQL push-down
-    # for all metrics and permission checks (ADR 002) to maintain scalability and row-level access control.
-    # We must not refactor database-level filtering or aggregations into Python/Pandas memory space.
+    visible_tables, params = _visible_health_tables(groups)
     query = f"""
-        SELECT 
-            m.schema_name,
+        {visible_tables}
+        SELECT
+            catalog_name,
+            schema_name,
             COUNT(*) as total,
-            SUM(CASE WHEN m.comment IS NOT NULL AND m.comment != '' THEN 1 ELSE 0 END) as described
-        FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata m
-        JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON m.full_name = p.table_full_name
-        WHERE (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
-        GROUP BY m.schema_name
-        ORDER BY m.schema_name
+            COUNT(CASE WHEN TRIM(comment) != '' THEN 1 END) as described
+        FROM visible_tables
+        GROUP BY catalog_name, schema_name
+        ORDER BY catalog_name, schema_name
     """
-    return run_query(query, params)
+    return run_query(query, params, cache=False)
 
 
-@st.cache_data(ttl="1h", show_spinner=False)
 def _get_column_health_stats(groups: tuple) -> tuple[int, int]:
-    """Fetch catalog-wide column coverage stats with SQL push-down."""
+    """Fetch column coverage for the visible tables with SQL push-down."""
     if is_demo_mode():
         return 0, 0
     
-    group_ph = ", ".join(f"%(g_{i})s" for i in range(len(groups))) if groups else "''"
-    params = {f"g_{i}": g for i, g in enumerate(groups)}
-
+    visible_tables, params = _visible_health_tables(groups)
     query = f"""
-        SELECT 
+        {visible_tables}
+        SELECT
             COUNT(*) as total,
-            SUM(CASE WHEN c.comment IS NOT NULL AND c.comment != '' THEN 1 ELSE 0 END) as with_desc
+            COUNT(CASE WHEN TRIM(c.comment) != '' THEN 1 END) as with_desc
         FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.columns_metadata c
-        JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON c.table_full_name = p.table_full_name
-        WHERE (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
+        JOIN visible_tables m ON c.table_full_name = m.full_name
     """
-    stats = run_query(query, params)
+    stats = run_query(query, params, cache=False)
     if stats is None or stats.empty:
         return 0, 0
     return int(stats.iloc[0]['total']), int(stats.iloc[0]['with_desc'] or 0)
 
 
-@st.cache_data(ttl="1h", show_spinner=False)
 def _get_undocumented_priority(groups: tuple, limit: int = 5) -> pd.DataFrame:
     """Identify undocumented tables with SQL push-down."""
     if is_demo_mode():
-        from src.demo.data import _DEMO_TABLES
-        # ⚡ Bolt: Use .to_numpy() array casting before boolean evaluation to avoid Pandas index alignment overhead
-        return _DEMO_TABLES[
-            _DEMO_TABLES['table_description'].fillna('').astype(str).str.strip().to_numpy() == ''
-        ].head(limit)
+        tables = _demo_health_tables(groups)
+        return tables[tables["table_description"].fillna("").str.strip().eq("")].head(limit)
 
-    group_ph = ", ".join(f"%(g_{i})s" for i in range(len(groups))) if groups else "''"
-    params = {f"g_{i}": g for i, g in enumerate(groups)}
+    visible_tables, params = _visible_health_tables(groups)
     params["limit"] = limit
 
     query = f"""
-        SELECT m.full_name, m.table_name, m.comment as table_description
-        FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata m
-        JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON m.full_name = p.table_full_name
-        WHERE (m.comment IS NULL OR m.comment = '')
-          AND (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
+        {visible_tables}
+        SELECT full_name, table_name, comment as table_description
+        FROM visible_tables
+        WHERE COALESCE(TRIM(comment), '') = ''
+        ORDER BY full_name
         LIMIT %(limit)s
     """
-    return run_query(query, params)
+    return run_query(query, params, cache=False)
 
 
 def _render_health_hero_metrics(metrics: HealthMetrics):
@@ -156,6 +183,7 @@ def _render_schema_coverage(schema_stats: pd.DataFrame):
     st.dataframe(
         stats.sort_values(by='coverage', ascending=False),
         column_config={
+            "catalog_name": t("health.catalog_col"),
             "schema_name": t("health.schema_col"),
             "total": t("health.tables_col"),
             "described": t("health.with_desc_col"),
@@ -198,46 +226,6 @@ def _render_priority_actions(undocumented: pd.DataFrame):
         st.success(t("health.all_documented"))
 
 
-def _render_zero_result_alerts():
-    """Render steward warnings for search terms returning zero results for >7 days."""
-    from src.analytics import get_zero_result_alerts
-
-    try:
-        alerts = get_zero_result_alerts(7)
-        if not alerts:
-            return
-            
-        st.markdown(f'''
-        <div style="background:rgba(184, 54, 42, 0.08); border-left:4px solid var(--accent); padding:20px 24px; border-radius:2px; margin: 24px 0 24px 0; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
-            <div style="font-family:var(--font-sans); font-size:11px; font-weight:600; color:var(--accent); text-transform:uppercase; letter-spacing:0.1em; margin-bottom:6px;">{_html.escape(t("health.steward_alert_title"))}</div>
-            <div style="font-family:var(--font-sans); font-size:14px; font-weight:500; color:var(--ink); margin-bottom:8px;">{_html.escape(t("health.steward_alert_body"))}</div>
-        </div>
-        ''', unsafe_allow_html=True)
-        
-        # Display the alert terms inside a clean, interactive dataframe table
-        alert_df = pd.DataFrame(alerts)
-        
-        # ⚡ Bolt: Replace .apply() custom function formatting with vectorized pandas dt.strftime for better performance
-        # Locale-aware formatting: uses the alert_date_format from translation files
-        alert_df['first_seen'] = pd.to_datetime(alert_df['first_seen'], errors='coerce').dt.strftime(t("health.alert_date_format")).fillna(alert_df['first_seen'].astype(str))
-        alert_df['last_seen'] = pd.to_datetime(alert_df['last_seen'], errors='coerce').dt.strftime(t("health.alert_date_format")).fillna(alert_df['last_seen'].astype(str))
-        
-        st.dataframe(
-            alert_df,
-            column_config={
-                "query": t("health.alert_query_col"),
-                "search_count": t("health.alert_count_col"),
-                "first_seen": t("health.alert_first_seen_col"),
-                "last_seen": t("health.alert_last_seen_col"),
-            },
-            use_container_width=True,
-            hide_index=True,
-        )
-        st.markdown('<div style="margin-top:24px;"></div>', unsafe_allow_html=True)
-    except Exception as e:
-        logging.error("Failed to render zero result alerts: %s", e)
-
-
 def render_health(groups: tuple):
     st.markdown(f'''
     <div class="dd-search-hero">
@@ -254,12 +242,11 @@ def render_health(groups: tuple):
     try:
         # 1. Fetch all metrics via SQL push-down
         schema_stats = _get_table_health_stats(groups)
-        n_cols, n_col_desc = _get_column_health_stats(groups)
-        undocumented = _get_undocumented_priority(groups)
-
         if schema_stats.empty:
             _render_empty_state("📈", t("health.no_data"))
             return
+        n_cols, n_col_desc = _get_column_health_stats(groups)
+        undocumented = _get_undocumented_priority(groups)
 
         # 2. Calculate hero metrics
         n_tables = schema_stats['total'].sum()
@@ -277,9 +264,6 @@ def render_health(groups: tuple):
         )
 
         _render_health_hero_metrics(metrics)
-
-        # 3. Render automated steward alerts for zero-result searches
-        _render_zero_result_alerts()
 
         st.markdown('<div style="margin-top:48px;"></div>', unsafe_allow_html=True)
 

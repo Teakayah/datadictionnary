@@ -224,6 +224,15 @@ jobs:
                   assert not app.error and not app.exception
                   assert any(len(frame.value) == 25 for frame in app.dataframe)
 
+              app.query_params["tab"] = "health"
+              app.run()
+              assert not app.error and not app.exception, persona
+              coverage = app.dataframe[0].value
+              expected_schemas = {"finance", "research", "hr", "it"} if persona == "admin" else {persona}
+              assert coverage.set_index("schema_name")["total"].to_dict() == {
+                  schema: 600 for schema in expected_schemas
+              }, persona
+
           assert len(visible_tables["admin"]) == 2400
           department_tables = [visible_tables[role] for role in ("finance", "research", "hr", "it")]
           assert all(600 <= len(tables) < 2400 for tables in department_tables)

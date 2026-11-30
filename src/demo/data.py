@@ -61,6 +61,11 @@ _DEMO_COLUMNS = {
     }),
 }
 
+_DEMO_SCHEMA_GROUPS = {
+    ("main", "analytics"): {"finance_group", "finance_dept_id"},
+    ("main", "staging"): {"it_group", "all_employees_id"},
+}
+
 _DEMO_GRANTS = {
     "main.analytics.customers": pd.DataFrame({
         "principal": ["finance_dept_id", "all_employees_id", "SELECT_ALL_USERS"],

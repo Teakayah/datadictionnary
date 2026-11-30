@@ -48,13 +48,6 @@ def test_setup_cache_tables(mock_get_sql_connection):
 
     setup_cache_tables()
 
-    # 16 = CREATE CATALOG + CREATE SCHEMA + CREATE TABLE tables_metadata
-    #    + 4× ALTER TABLE ADD COLUMN (bilingual migration)
-    #    + CREATE TABLE columns_metadata + permissions_cache + lineage_cache
-    #    + object_tags + comments + business_name_overrides + audit_log
-    #    + data_quality_cache + tables_embedding_cache
-    assert mock_cursor.execute.call_count == 16
-
     calls = mock_cursor.execute.call_args_list
     assert f"CREATE CATALOG IF NOT EXISTS {CATALOG_CACHE}" in calls[0][0][0]
     assert (
@@ -68,6 +61,7 @@ def test_setup_cache_tables(mock_get_sql_connection):
     all_sql = " ".join(c[0][0] for c in calls)
     assert "business_name_en" in all_sql, "migration must add business_name_en"
     assert "business_name_fr" in all_sql, "migration must add business_name_fr"
+    assert f"CREATE TABLE IF NOT EXISTS {CATALOG_CACHE}.{SCHEMA_CACHE}.namespace_permissions_cache" in all_sql
     assert (
         f"CREATE TABLE IF NOT EXISTS {CATALOG_CACHE}.{SCHEMA_CACHE}.columns_metadata"
         in calls[7][0][0]
@@ -111,7 +105,7 @@ def test_setup_cache_tables(mock_get_sql_connection):
 @patch("scripts.sync_metadata.concurrent.futures.ThreadPoolExecutor")
 @patch("scripts.sync_metadata.WorkspaceClient")
 @patch("scripts.sync_metadata.get_sql_connection")
-def test_sync(mock_get_sql_connection, mock_workspace_client, mock_executor_cls):
+def test_sync(mock_get_sql_connection, mock_workspace_client, mock_executor_cls, monkeypatch, tmp_path):
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
     mock_get_sql_connection.return_value.__enter__.return_value = mock_conn
@@ -148,6 +142,10 @@ def test_sync(mock_get_sql_connection, mock_workspace_client, mock_executor_cls)
     mock_w.tables.list.return_value = [mock_table]
 
     import pandas as pd
+    import duckdb
+
+    cache_path = tmp_path / "catalog.duckdb"
+    monkeypatch.setenv("DUCKDB_PATH", str(cache_path))
 
     grants_df = pd.DataFrame(
         {
@@ -159,13 +157,14 @@ def test_sync(mock_get_sql_connection, mock_workspace_client, mock_executor_cls)
             "privilege": ["SELECT", "MODIFY"],
         }
     )
-    mock_cursor.fetchall_as_pandas.side_effect = [
-        grants_df,      # 1. Grants query (bulk permissions fetch)
-        pd.DataFrame(), # 2. DQ enrichment (enrich_dq_from_monitoring → Lakehouse Monitoring)
-        pd.DataFrame(), # 3. Step 2b-bis: fetch from business-names reference table
-        pd.DataFrame(), # 4. Audit log fetch for DuckDB export
-        pd.DataFrame(), # 5. push_business_name_overrides (no overrides → empty)
-    ]
+    namespace_grants = pd.DataFrame(
+        [
+            ("my_catalog", None, "catalog_group", "USE CATALOG"),
+            ("my_catalog", "my_schema", "schema_group", "USE SCHEMA"),
+        ],
+        columns=["catalog_name", "schema_name", "principal", "privilege"],
+    )
+    mock_cursor.fetchall_as_pandas.side_effect = [grants_df, namespace_grants] + [pd.DataFrame()] * 4
 
     # Mock ThreadPoolExecutor.map to return empty for lineage (since we aren't testing lineage specifically here)
     mock_executor = MagicMock()
@@ -199,48 +198,20 @@ def test_sync(mock_get_sql_connection, mock_workspace_client, mock_executor_cls)
         catalog_name="my_catalog", schema_name="my_schema"
     )
 
-    # [0]  SELECT from permissions bulk fetch
-    # [1]  SELECT from enrich_dq_from_monitoring (Lakehouse Monitoring)
-    # [2]  SELECT from step 2b-bis (business-names reference table JOIN)
-    # [3-9] 7 TRUNCATEs (tables, columns, permissions, lineage, object_tags, dq_cache, embedding_cache)
-    # [10] SELECT audit_log for DuckDB export
-    # [11] SELECT from push_business_name_overrides (no overrides to push → returns empty)
-    execute_calls = mock_cursor.execute.call_args_list
-    assert len(execute_calls) == 12
-    assert "system.information_schema.table_privileges" in execute_calls[0][0][0]
-    assert (
-        f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata"
-        in execute_calls[3][0][0]
-    )
-    assert (
-        f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.columns_metadata"
-        in execute_calls[4][0][0]
-    )
-    assert (
-        f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache"
-        in execute_calls[5][0][0]
-    )
-    assert (
-        f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache"
-        in execute_calls[6][0][0]
-    )
-    assert (
-        f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.object_tags"
-        in execute_calls[7][0][0]
-    )
-    assert (
-        f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache"
-        in execute_calls[8][0][0]
-    )
-    assert "audit_log" in execute_calls[10][0][0]
-    assert "business_name_overrides" in execute_calls[11][0][0]
+    executed = " ".join(call.args[0] for call in mock_cursor.execute.call_args_list)
+    assert "system.information_schema.table_privileges" in executed
+    assert "system.information_schema.catalog_privileges" in executed
+    assert "system.information_schema.schema_privileges" in executed
+    for cache in (
+        "tables_metadata", "columns_metadata", "permissions_cache", "namespace_permissions_cache",
+        "lineage_cache", "object_tags", "data_quality_cache", "tables_embedding_cache",
+    ):
+        assert f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.{cache}" in executed
+    assert "audit_log" in executed
+    assert "business_name_overrides" in executed
 
-    # 6 executemany calls: tables, columns, permissions, object_tags, data_quality, embeddings
-    # (object_tags has 1 data row from table tags; dq data comes from mock_table.properties;
-    # embeddings come from MockEmbeddingEngine which always returns data)
-    # lineage is empty because we mock the future result for it, so its executemany is skipped.
     executemany_calls = mock_cursor.executemany.call_args_list
-    assert len(executemany_calls) == 6
+    assert len(executemany_calls) == 7
     assert (
         f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata VALUES (%(full_name)s, %(catalog_name)s, %(schema_name)s, %(table_name)s, %(table_type)s, %(comment)s, current_timestamp(), %(steward_email)s, %(business_name_en)s, %(business_name_fr)s, %(business_definition_en)s, %(business_definition_fr)s)"
         in executemany_calls[0][0][0]
@@ -261,6 +232,12 @@ def test_sync(mock_get_sql_connection, mock_workspace_client, mock_executor_cls)
         f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache VALUES (%(table_full_name)s, %(dq_score)s, %(last_run_status)s, %(freshness)s)"
         in executemany_calls[4][0][0]
     )
+    namespace_insert = next(call for call in executemany_calls if ".namespace_permissions_cache " in call.args[0])
+    assert namespace_insert.args[1] == namespace_grants.to_dict("records")
+    with duckdb.connect(str(cache_path), read_only=True) as db:
+        assert db.execute(
+            "SELECT * FROM dictionary_cache.namespace_permissions_cache ORDER BY principal",
+        ).fetchall() == list(namespace_grants.itertuples(index=False, name=None))
 
 @patch("scripts.sync_metadata.WorkspaceClient")
 @patch("scripts.sync_metadata.get_sql_connection")
@@ -323,21 +300,21 @@ def test_sync_grants_error(mock_print, mock_get_sql_connection, mock_workspace_c
     mock_get_sql_connection.return_value.__enter__.return_value = mock_conn
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
-    # We want it to fail on the very first query which is the grants query
-    mock_cursor.execute.side_effect = Exception("Grants error")
-
     from scripts.sync_metadata import sync
 
-    # We wrap in try except since the sync function catches the grant error but later queries like TRUNCATE will fail
-    # because side_effect raises on every execute call.
-    # Alternatively we can supply a list to side_effect to only fail on the first
-    # 1 grants error + 11 successes:
-    # DQ SELECT, 2b-bis SELECT, 7 TRUNCATEs, audit log SELECT, push SELECT
-    mock_cursor.execute.side_effect = [Exception("Grants error")] + [MagicMock()] * 11
+    def fail_grant_queries(query):
+        if "information_schema." in query:
+            raise RuntimeError("Grants error")
+
+    mock_cursor.execute.side_effect = fail_grant_queries
 
     sync()
 
     mock_print.assert_any_call("    Could not fetch grants in bulk: Grants error")
+    mock_print.assert_any_call("    Could not fetch catalog and schema grants. Health will omit affected schemas: Grants error")
+    assert any("TRUNCATE TABLE data_governance.dictionary_cache.namespace_permissions_cache" in call.args[0]
+               for call in mock_cursor.execute.call_args_list)
+    assert all(".namespace_permissions_cache " not in call.args[0] for call in mock_cursor.executemany.call_args_list)
 
 
 def test_main_coverage(setup_mocks):

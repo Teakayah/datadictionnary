@@ -450,7 +450,8 @@ class TestHealthDashboard:
     def test_health_click_priority_action_reruns(self, monkeypatch):
         """Clicking a priority action must set overrides and switch to search tab."""
         monkeypatch.setenv("DEMO_DATA", "false")
-        sql_returns(make_health_schema_stats(), make_health_col_stats(), make_health_undocumented_df())
+        stats = (make_health_schema_stats(), make_health_col_stats(), make_health_undocumented_df())
+        sql_returns(*stats, *stats)
         at = authenticated_app(tab="health")
         at.run()
 
@@ -464,38 +465,24 @@ class TestHealthDashboard:
         """When an exception occurs during query execution in render_health,
         the UI must show a generic message."""
         monkeypatch.setenv("DEMO_DATA", "false")
-        # Return empty DataFrame for columns to trigger IndexError in stats.iloc[0]
-        sql_returns(make_tables_df_with_missing_desc(), pd.DataFrame())
+        get_db_cursor().execute.side_effect = RuntimeError("restricted_schema")
         at = authenticated_app(tab="health")
         at.run()
 
         assert any("Could not load health metrics." in msg.value for msg in at.error)
+        assert all("restricted_schema" not in msg.value for msg in at.error)
 
-    def test_health_renders_zero_result_alerts(self, monkeypatch):
-        """Health dashboard must show zero-result alerts if they exist."""
+    def test_health_excludes_global_search_terms(self, monkeypatch):
+        """Search terms can name schemas outside an app admin's catalog grants."""
         monkeypatch.setenv("DEMO_DATA", "false")
-        
-        # Mock database statistics
+        monkeypatch.setenv("ADMIN_GROUPS", "finance_dept_id")
         sql_returns(make_health_schema_stats(), make_health_col_stats(), make_health_undocumented_df())
-        
-        # Mock search analytics alerts
-        mock_alerts = [
-            {
-                "query": "missing_data_query",
-                "search_count": 3,
-                "first_seen": "2026-05-22 10:00",
-                "last_seen": "2026-05-22 12:00"
-            }
-        ]
-        
-        from unittest.mock import patch
 
-        with patch("src.analytics.get_zero_result_alerts", return_value=mock_alerts):
-            at = authenticated_app(tab="health")
-            at.run()
-            
-            html = _html(at)
-            assert "Steward Alert: Catalog gaps detected" in html
+        with patch("src.analytics.get_zero_result_alerts") as alerts:
+            at = authenticated_app(tab="health").run()
+            assert not at.error and not at.exception
+            assert any(button.key == "nav_admin" for button in at.button)
+            alerts.assert_not_called()
 
 
 

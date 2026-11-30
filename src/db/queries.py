@@ -29,7 +29,7 @@ from src.demo.data import (
 
 
 from src.db.duckdb_adapter import _duckdb_available, _DuckDBConn, _run_duckdb_query
-from src.db.databricks_adapter import _run_databricks_query
+from src.db.databricks_adapter import _read_databricks_query, _run_databricks_query
 
 
 
@@ -121,7 +121,7 @@ def get_db_connection():
     return _get_databricks_connection()
 
 
-def _base_run_query(query: str, params=None) -> pd.DataFrame:
+def _base_run_query(query: str, params=None, *, cache: bool = True) -> pd.DataFrame:
     """Execute a SQL read query against DuckDB (if available) or Databricks.
 
     This is the backend-only dispatcher — it has no demo-mode logic.
@@ -130,10 +130,11 @@ def _base_run_query(query: str, params=None) -> pd.DataFrame:
     """
     if _duckdb_available():
         return _run_duckdb_query(query, params)
-    return _run_databricks_query(query, params)
+    executor = _run_databricks_query if cache else _read_databricks_query
+    return executor(query, params)
 
 
-def run_query(query, params=None):
+def run_query(query, params=None, *, cache: bool = True):
     """Execute a read query against the configured database.
 
     This is the primary public entry point for data fetching in the application.
@@ -145,6 +146,7 @@ def run_query(query, params=None):
     Args:
         query (str): The SQL query to execute.
         params (dict, optional): Optional dictionary of parameters to substitute into the query.
+        cache (bool): Whether to use the Databricks query cache.
 
     Returns:
         pd.DataFrame: A pandas DataFrame containing the query results.
@@ -187,7 +189,7 @@ def run_query(query, params=None):
 
         return _DEMO_GRANTS.get(fn, pd.DataFrame(columns=["principal", "privilege"]))
 
-    return _base_run_query(query, params)
+    return _base_run_query(query, params, cache=cache)
 
 
 @st.cache_data(ttl="1h", show_spinner=False)
