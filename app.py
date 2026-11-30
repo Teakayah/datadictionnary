@@ -161,13 +161,13 @@ st.session_state["_dd_current_tab"] = current_tab
 if current_tab == "search":
     render_search_page(query_groups)
 elif current_tab == "catalog":
-    render_catalog_browser(query_groups)
+    render_catalog_browser(groups)
 elif current_tab == "glossary":
     render_glossary(query_groups)
 elif current_tab == "discovery":
     render_discovery(query_groups)
 elif current_tab == "health":
-    render_health(query_groups)
+    render_health(groups)
 elif current_tab == "pipelines":
     render_pipelines_page()
 elif current_tab == "admin":

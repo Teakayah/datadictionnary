@@ -37,7 +37,11 @@ def _get_databricks_connection():
 @st.cache_data(ttl="1h", show_spinner=False)
 def _run_databricks_query(query, params=None):
     """Cached Databricks query — 1 h TTL to amortise network latency."""
+    return _read_databricks_query(query, params)
+
+
+def _read_databricks_query(query, params=None):
     conn = _get_databricks_connection()
-    with conn.cursor() as cursor:
+    with conn, conn.cursor() as cursor:
         cursor.execute(query, params)
         return cursor.fetchall_as_pandas()

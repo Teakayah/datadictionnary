@@ -89,7 +89,7 @@ def test_admin_quality_insights_tab_renders(monkeypatch):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def test_health_sql_push_down_queries(monkeypatch):
-    """Verify that Health tab metrics use SQL push-down with permission JOINs."""
+    """Verify that all Health metrics are computed over authorized tables in SQL."""
     monkeypatch.setenv("DEMO_DATA", "false")
     at = authenticated_app(tab="health")
     
@@ -106,8 +106,12 @@ def test_health_sql_push_down_queries(monkeypatch):
     at.run()
     
     executed_queries = [call[0][0] for call in cursor.execute.call_args_list]
-    
-    # Verify permission JOINs are present in the queries
-    assert any("JOIN" in q and "permissions_cache" in q for q in executed_queries)
-    assert any("GROUP BY m.schema_name" in q for q in executed_queries)
-    assert any("SUM(CASE WHEN c.comment" in q for q in executed_queries)
+    executed_queries = [query for query in executed_queries if "user_data.site_settings" not in query]
+
+    assert len(executed_queries) == 3
+    for query in executed_queries:
+        assert ".namespace_permissions_cache" in query
+        assert ".permissions_cache" in query
+        assert "FROM visible_tables" in query or "JOIN visible_tables" in query
+    assert "GROUP BY catalog_name, schema_name" in executed_queries[0]
+    assert "COUNT(CASE WHEN TRIM(c.comment)" in executed_queries[1]

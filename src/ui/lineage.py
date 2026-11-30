@@ -84,7 +84,7 @@ def _build_lineage_graph(start_fn: str, start_label: str, query_groups: list, ru
         for lr in result.to_dict("records"):
             node_fn = str(lr.get("table_full_name", ""))
             efn = str(lr.get("entity_full_name", ""))
-            direction = str(lr.get("direction", ""))
+            direction = str(lr.get("direction", "")).upper()
             link = {"from": efn, "to": node_fn} if direction == "UPSTREAM" else {"from": node_fn, "to": efn}
             if link not in graph_links:
                 graph_links.append(link)
@@ -122,10 +122,9 @@ def _lineage_vis_html(graph_nodes: list, graph_links: list, height: int = 350, c
         str: A complete HTML snippet containing the container `div`, the vis.js library script tag,
              and the initialization script to render the graph.
     """
-    min_scale = 0.8 if height < 600 else 0.75
     vis_js = re.sub(r"</script", r"<\\/script", _load_vis_network_js(), flags=re.IGNORECASE)
     return (
-        f'<div id="{container_id}" style="width:100%;height:{height}px;background:#F2EDE1;border-radius:4px;'
+        f'<div id="{container_id}" style="box-sizing:border-box;width:100%;height:{height}px;background:#F2EDE1;border-radius:4px;'
         f'border:1px solid #C9C2B4;overflow:hidden;margin-top:16px;"></div>'
         f'<script>{vis_js}</script>'
         f'<script>'
@@ -146,11 +145,7 @@ def _lineage_vis_html(graph_nodes: list, graph_links: list, height: int = 350, c
         f'net.once("stabilizationIterationsDone",function(){{'
         f'net.fit({{animation:false}});'
         f'var sc=net.getScale();'
-        f'if(sc<{min_scale}){{'
-        f'var cur=nodes.get({{filter:function(n){{return n.current;}}}});'
-        f'var pos=cur.length?net.getPositions([cur[0].id])[cur[0].id]:net.getViewPosition();'
-        f'net.moveTo({{position:pos||net.getViewPosition(),scale:{min_scale}}});'
-        f'}}else if(sc>1.15){{'
+        f'if(sc>1.15){{'
         f'net.moveTo({{position:net.getViewPosition(),scale:1.15}});'
         f'}}}});'
         f'net.on("doubleClick",function(params){{'
@@ -173,19 +168,72 @@ export default function(component) {
     const { data, parentElement, setTriggerValue } = component;
     const cfg = data || {};
     const h = Number(cfg.height || 350);
-    const minScale = Number(cfg.minScale || 0.8);
     const springLength = Number(cfg.springLength || 120);
 
     parentElement.innerHTML = "";
+    const slot = document.createElement("div");
+    slot.className = "dd-lineage-slot";
+    const panel = document.createElement("div");
+    panel.className = "dd-lineage-panel";
     const box = document.createElement("div");
     box.className = "dd-lineage-box";
-    box.style.cssText =
-        "width:100%;height:" + h + "px;background:#F2EDE1;border-radius:4px;" +
-        "border:1px solid #C9C2B4;overflow:hidden;margin-top:16px;position:relative;";
-    parentElement.appendChild(box);
+    box.style.setProperty("--dd-lineage-height", h + "px");
+    panel.append(box);
+    slot.append(panel);
+    parentElement.append(slot);
 
     let net = null;
+    let dialog = null;
     let destroyed = false;
+
+    function fitGraph() {
+        if (destroyed || !net) return;
+        net.redraw();
+        net.fit({ animation: false });
+        if (net.getScale() > 1.15) {
+            net.moveTo({ position: net.getViewPosition(), scale: 1.15 });
+        }
+    }
+
+    if (cfg.expandLabel) {
+        dialog = document.createElement("dialog");
+        dialog.className = "dd-lineage-dialog";
+        dialog.setAttribute("aria-label", cfg.dialogLabel);
+        parentElement.append(dialog);
+
+        const toolbar = document.createElement("div");
+        toolbar.className = "dd-lineage-toolbar";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = cfg.expandLabel;
+        button.setAttribute("aria-expanded", "false");
+        toolbar.append(button);
+        panel.prepend(toolbar);
+
+        button.addEventListener("click", () => {
+            if (dialog.open) {
+                dialog.close();
+                return;
+            }
+            slot.style.minHeight = panel.offsetHeight + "px";
+            dialog.append(panel);
+            button.textContent = cfg.closeLabel;
+            button.setAttribute("aria-expanded", "true");
+            dialog.showModal();
+            button.focus();
+            requestAnimationFrame(fitGraph);
+        });
+
+        dialog.addEventListener("close", () => {
+            if (destroyed) return;
+            slot.append(panel);
+            slot.style.minHeight = "";
+            button.textContent = cfg.expandLabel;
+            button.setAttribute("aria-expanded", "false");
+            button.focus();
+            requestAnimationFrame(fitGraph);
+        });
+    }
 
     function loadVis() {
         if (window.vis && window.vis.Network) {
@@ -258,15 +306,8 @@ export default function(component) {
 
         net.once("stabilizationIterationsDone", () => {
             if (destroyed || !net) return;
-            net.fit({ animation: false });
-            const sc = net.getScale();
-            if (sc < minScale) {
-                const cur = nodes.get({ filter: (n) => n.current });
-                const pos = cur.length ? net.getPositions([cur[0].id])[cur[0].id] : net.getViewPosition();
-                net.moveTo({ position: pos || net.getViewPosition(), scale: minScale });
-            } else if (sc > 1.15) {
-                net.moveTo({ position: net.getViewPosition(), scale: 1.15 });
-            }
+            net.setOptions({ physics: false });
+            fitGraph();
         });
 
         net.on("hoverNode", (params) => {
@@ -313,6 +354,7 @@ export default function(component) {
             net.destroy();
             net = null;
         }
+        dialog?.remove();
     };
 }
 """
@@ -359,9 +401,9 @@ def render_lineage_graph(
     height: int = 350,
     spring_length: int = 120,
     key: str = "dd_lineage_vis",
+    full_name: str | None = None,
 ) -> str | None:
     """Render the interactive vis-network lineage graph and return any double-clicked node ID."""
-    min_scale = 0.8 if height < 600 else 0.75
     comp = _get_lineage_component()
     if comp is not None:
         res = comp(
@@ -369,14 +411,20 @@ def render_lineage_graph(
                 "nodes": graph_nodes,
                 "links": graph_links,
                 "height": height,
-                "minScale": min_scale,
                 "springLength": spring_length,
+                "expandLabel": t("detail.expand_lineage") if full_name else "",
+                "closeLabel": t("detail.close_lineage"),
+                "dialogLabel": t("detail.lineage_graph_subtitle", table=full_name.split(".")[-1]) if full_name else "",
             },
             key=key,
             on_nav_change=lambda: None,
         )
         nav = getattr(res, "nav", None)
         return str(nav) if nav else None
+
+    if full_name and st.button(t("detail.expand_lineage"), key=f"expand_lin_{full_name}"):
+        render_lineage_fullscreen(graph_nodes, graph_links, full_name)
+        return None
 
     components.html(
         _lineage_vis_html(graph_nodes, graph_links, height=height, spring_length=spring_length),
@@ -385,7 +433,7 @@ def render_lineage_graph(
     return None
 
 
-@st.dialog(t("detail.lineage_graph"), width="large")
+@st.dialog(t("detail.lineage_graph"), width="large", on_dismiss="rerun")
 def render_lineage_fullscreen(graph_nodes: list, graph_links: list, full_name: str):
     """Renders the lineage graph in a fullscreen dialog.
 

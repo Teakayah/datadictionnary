@@ -573,6 +573,55 @@ button[data-testid="stBaseButton-secondary"]:hover {
     color: var(--ink-40);
 }
 
+.dd-lineage-slot,
+.dd-lineage-panel {
+    min-width: 0;
+    width: 100%;
+}
+.dd-lineage-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    padding: 4px 4px 8px;
+}
+.dd-lineage-toolbar button {
+    background: var(--paper);
+    border: 1px solid var(--ink-40);
+    border-radius: 4px;
+    color: var(--ink);
+    cursor: pointer;
+    font: inherit;
+    min-height: 36px;
+    padding: 4px 12px;
+}
+.dd-lineage-box {
+    box-sizing: border-box;
+    width: 100%;
+    height: var(--dd-lineage-height, 350px);
+    background: var(--paper-deep);
+    border: 1px solid var(--ink-20);
+    border-radius: 4px;
+    contain: layout paint;
+    overflow: hidden;
+    position: relative;
+}
+.dd-lineage-dialog {
+    box-sizing: border-box;
+    width: min(92vw, 1100px);
+    max-height: calc(100dvh - 16px);
+    margin: auto;
+    padding: 12px;
+    border: 1px solid var(--ink-40);
+    border-radius: 6px;
+    background: var(--paper);
+    color: var(--ink);
+}
+.dd-lineage-dialog::backdrop {
+    background: var(--ink-60);
+}
+.dd-lineage-dialog .dd-lineage-box {
+    height: min(72dvh, 700px);
+}
+
 /* ── Columns list (Streamlit-column-based rows) ── */
 .dd-col-name {
     font-family: var(--font-mono);

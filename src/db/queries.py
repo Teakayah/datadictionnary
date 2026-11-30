@@ -24,12 +24,13 @@ from src.demo.data import (
     _DEMO_LINEAGE,
     _DEMO_COLUMNS,
     _DEMO_GRANTS,
+    _DEMO_SCHEMA_GROUPS,
     _DEMO_GLOSSARY,
 )
 
 
 from src.db.duckdb_adapter import _duckdb_available, _DuckDBConn, _run_duckdb_query
-from src.db.databricks_adapter import _run_databricks_query
+from src.db.databricks_adapter import _read_databricks_query, _run_databricks_query
 
 
 
@@ -121,7 +122,7 @@ def get_db_connection():
     return _get_databricks_connection()
 
 
-def _base_run_query(query: str, params=None) -> pd.DataFrame:
+def _base_run_query(query: str, params=None, *, cache: bool = True) -> pd.DataFrame:
     """Execute a SQL read query against DuckDB (if available) or Databricks.
 
     This is the backend-only dispatcher — it has no demo-mode logic.
@@ -130,10 +131,11 @@ def _base_run_query(query: str, params=None) -> pd.DataFrame:
     """
     if _duckdb_available():
         return _run_duckdb_query(query, params)
-    return _run_databricks_query(query, params)
+    executor = _run_databricks_query if cache else _read_databricks_query
+    return executor(query, params)
 
 
-def run_query(query, params=None):
+def run_query(query, params=None, *, cache: bool = True):
     """Execute a read query against the configured database.
 
     This is the primary public entry point for data fetching in the application.
@@ -145,6 +147,7 @@ def run_query(query, params=None):
     Args:
         query (str): The SQL query to execute.
         params (dict, optional): Optional dictionary of parameters to substitute into the query.
+        cache (bool): Whether to use the Databricks query cache.
 
     Returns:
         pd.DataFrame: A pandas DataFrame containing the query results.
@@ -170,6 +173,9 @@ def run_query(query, params=None):
             return _DEMO_TABLES
         fn = p.get("table_full_name") or p.get("full_name") or p.get("fn", "")
         if "lineage_cache" in query:
+            if "start_fn" in p:
+                groups = tuple(value for key, value in p.items() if key.startswith("lin_g_"))
+                return get_multi_hop_lineage(p["start_fn"], depth=p["max_depth"], groups=groups)
             return _DEMO_LINEAGE.get(
                 fn,
                 pd.DataFrame(columns=["direction", "entity_full_name", "entity_type"]),
@@ -184,7 +190,7 @@ def run_query(query, params=None):
 
         return _DEMO_GRANTS.get(fn, pd.DataFrame(columns=["principal", "privilege"]))
 
-    return _base_run_query(query, params)
+    return _base_run_query(query, params, cache=cache)
 
 
 @st.cache_data(ttl="1h", show_spinner=False)
@@ -239,48 +245,128 @@ def get_authorized_tables(groups):
     return run_query(sql_query, params)
 
 
+def _visible_catalog_tables(groups: tuple[str, ...]) -> tuple[str, dict]:
+    """Build the shared SQL scope for catalog browsing and health metrics."""
+    group_ph, params = _build_auth_filters(groups)
+    cache = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    return f"""
+        WITH visible_tables AS (
+            SELECT m.full_name, m.catalog_name, m.schema_name, m.table_name, m.comment
+            FROM {cache}.tables_metadata m
+            WHERE EXISTS (
+                SELECT 1 FROM {cache}.namespace_permissions_cache g
+                WHERE g.catalog_name = m.catalog_name AND g.schema_name IS NULL
+                  AND g.privilege IN ('USE CATALOG', 'ALL PRIVILEGES')
+                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
+            )
+            AND EXISTS (
+                SELECT 1 FROM {cache}.namespace_permissions_cache g
+                WHERE g.catalog_name = m.catalog_name
+                  AND (g.schema_name = m.schema_name OR g.schema_name IS NULL)
+                  AND g.privilege IN ('USE SCHEMA', 'ALL PRIVILEGES')
+                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
+            )
+            AND EXISTS (
+                SELECT 1 FROM {cache}.permissions_cache p
+                WHERE p.table_full_name = m.full_name
+                  AND (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
+            )
+        )
+    """, params  # nosec B608
+
+
+def _demo_visible_catalog_tables(groups: tuple[str, ...]) -> pd.DataFrame:
+    principals = set(groups) | {"SELECT_ALL_USERS"}
+    visible = [
+        row.full_name for row in _DEMO_TABLES.itertuples(index=False)
+        if principals.intersection(_DEMO_SCHEMA_GROUPS.get((row.catalog_name, row.schema_name), ()))
+        and row.full_name in _DEMO_GRANTS
+        and principals.intersection(_DEMO_GRANTS[row.full_name]["principal"])
+    ]
+    return _DEMO_TABLES[_DEMO_TABLES["full_name"].isin(visible)]
+
+
+def get_catalog_browser_tables(groups: tuple[str, ...]) -> pd.DataFrame:
+    """Load tables with catalog, schema, and table access for the Catalog browser."""
+    if is_demo_mode():
+        return _demo_visible_catalog_tables(groups)
+
+    visible_tables, params = _visible_catalog_tables(groups)
+    query = f"""
+        {visible_tables}
+        SELECT m.catalog_name, m.schema_name, m.table_name, dq.dq_score
+        FROM visible_tables m
+        LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq
+          ON m.full_name = dq.table_full_name
+    """  # nosec B608
+    return run_query(query, params, cache=False)
+
+
+def _fixture_multi_hop_lineage(table_full_name: str, depth: int, groups: tuple[str, ...]):
+    allowed = get_authorized_table_names(groups)
+    frontier = {(table_full_name, None)}
+    rows = []
+    for hop in range(1, depth + 1):
+        next_frontier = set()
+        for source, path_direction in frontier:
+            edges = _DEMO_LINEAGE.get(source)
+            if edges is None:
+                continue
+            for edge in edges.to_dict("records"):
+                target = edge["entity_full_name"]
+                direction = edge["direction"].upper()
+                if target in allowed and (path_direction is None or direction == path_direction):
+                    rows.append({**edge, "table_full_name": source, "direction": direction, "depth": hop})
+                    next_frontier.add((target, direction))
+        frontier = next_frontier
+    return pd.DataFrame(rows, columns=["table_full_name", "direction", "entity_full_name", "entity_type", "depth"])
+
+
 @st.cache_data(ttl="1h", show_spinner=False)
-def get_multi_hop_lineage(table_full_name: str, depth: int = 1):
-    """Fetch lineage edges up to a given depth.
+def get_multi_hop_lineage(table_full_name: str, depth: int = 1, *, groups: tuple[str, ...] = ()):
+    """Fetch visible lineage edges, following each path in its original direction."""
+    if is_demo_mode():
+        return _fixture_multi_hop_lineage(table_full_name, depth, groups)
 
-    Args:
-        table_full_name (str): The Unity Catalog full name of the table to trace.
-        depth (int): The maximum number of hops to traverse up/downstream. Defaults to 1.
-
-    Returns:
-        pd.DataFrame: A pandas DataFrame containing lineage edges with columns for direction, entity name, entity type, and depth.
-    """
+    placeholders, params = _build_auth_filters(groups)
+    visible = f"""
+        EXISTS (
+            SELECT 1 FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p
+            WHERE p.table_full_name = l.entity_full_name
+              AND (p.principal IN ({placeholders}) OR p.principal = 'SELECT_ALL_USERS')
+        )
+    """  # nosec B608
     sql_query = (
         f"""
         WITH RECURSIVE lineage_cte AS (
             SELECT
-                table_full_name,
-                direction,
-                entity_full_name,
-                entity_type,
+                l.table_full_name,
+                UPPER(l.direction) AS direction,
+                l.entity_full_name,
+                l.entity_type,
                 1 AS depth
-            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache
-            WHERE table_full_name = %(fn)s
+            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache l
+            WHERE l.table_full_name = %(fn)s AND %(depth)s > 0 AND {visible}
 
             UNION ALL
 
             SELECT
-                lc.table_full_name,
-                lc.direction,
-                lc.entity_full_name,
-                lc.entity_type,
+                l.table_full_name,
+                UPPER(l.direction),
+                l.entity_full_name,
+                l.entity_type,
                 cte.depth + 1
-            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache lc
+            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache l
             JOIN lineage_cte cte
-              ON lc.table_full_name = cte.entity_full_name
-             AND lc.direction = cte.direction
-            WHERE cte.depth < %(depth)s
+              ON l.table_full_name = cte.entity_full_name
+             AND UPPER(l.direction) = cte.direction
+            WHERE cte.depth < %(depth)s AND {visible}
         )
         SELECT * FROM lineage_cte
     """
     )  # nosec B608
 
-    return run_query(sql_query, {"fn": table_full_name, "depth": depth})
+    return run_query(sql_query, {"fn": table_full_name, "depth": depth, **params})
 
 
 # Hybrid fusion weights: keyword (BM25-style 0-5 score) vs semantic rank.

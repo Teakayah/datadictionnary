@@ -60,13 +60,9 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
   with explicit environment origins (already set in `values-prod.yaml`), and configure Redis
   with authentication (`--requirepass` / Secret) and TLS in Kubernetes/Helm.
 
-- [ ] **Enforce permission filtering on downstream lineage counts and write-path target tables.**
-  `get_multi_hop_lineage()` ([`src/db/queries.py`](src/db/queries.py)) called by
-  [`src/pages/search.py`](src/pages/search.py) omits the `permissions_cache` join (disclosing
-  counts/certified flags of unauthorized downstream tables), and `save_table_metadata()`
-  ([`src/audit.py`](src/audit.py)) checks `is_power_user()` globally without checking access to
-  `table_full_name`. Add group filtering to `get_multi_hop_lineage()` and verify table-level
-  authorization on writes.
+- [ ] **Enforce permission filtering on metadata write targets.**
+  `save_table_metadata()` ([`src/audit.py`](src/audit.py)) checks `is_power_user()` globally
+  without checking access to `table_full_name`. Verify table-level authorization on writes.
 
 - [ ] **Harden Graph pagination, pipeline URL parameters, and API override table routing.**
   Validate `next_url.startswith("https://graph.microsoft.com/")` before sending the Bearer
@@ -85,6 +81,12 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
   once all runtime dependencies are free of blocking advisories.
 
 ### Remaining UX & product enhancements
+
+- [ ] **Share the Data Dictionary demo personas and catalog with Data Portal.**
+  Use Data Dictionary as the source for the Finance, Research, HR, IT, and Admin personas
+  and the synthetic catalog, including table grants. Verify that each persona sees the same
+  authorized tables in both apps and that Portal table links open the corresponding
+  Dictionary details. Keep synthetic configuration separate from live identity and catalogs.
 
 - [ ] **Shareable deep-link URLs (`?tab=search&table=...`).**
   Persist the selected `full_name` in `st.query_params` in [`src/pages/search.py`](src/pages/search.py)

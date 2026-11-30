@@ -136,16 +136,14 @@ def test_search_lineage_expand_and_metadata_edit_coverage():
          patch("src.pages.search.get_table_steward", return_value=""), \
          patch("src.pages.search.get_column_overrides", return_value={}), \
          patch("src.pages.search.is_power_user", return_value=True), \
-         patch("src.pages.search.render_lineage_fullscreen") as mock_fullscreen, \
+         patch("src.pages.search.render_lineage_graph", return_value=None) as mock_graph, \
          patch("src.pages.search.render_table_metadata_editor") as mock_editor, \
          patch("src.pages.search.t", side_effect=lambda k, **kw: k):
 
         at.run()
 
-        # Test expand lineage (line 572)
-        assert len([b for b in at.button if b.key == "expand_lin_main.sales.orders"]) == 1
-        at.button(key="expand_lin_main.sales.orders").click().run()
-        mock_fullscreen.assert_called_once()
+        mock_graph.assert_called_once()
+        assert mock_graph.call_args.kwargs["full_name"] == "main.sales.orders"
 
         # Test metadata editor (line 192)
         assert len([b for b in at.button if b.key == "edit_tbl_main.sales.orders"]) == 1

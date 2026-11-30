@@ -154,6 +154,15 @@ def setup_cache_tables():
                 )
             """)
 
+            cursor.execute(f"""
+                CREATE TABLE IF NOT EXISTS {CATALOG_CACHE}.{SCHEMA_CACHE}.namespace_permissions_cache (
+                    catalog_name STRING,
+                    schema_name  STRING,
+                    principal    STRING,
+                    privilege    STRING
+                )
+            """)
+
 def push_business_name_overrides():
     """Write column business name overrides back to Unity Catalog as column comments."""
     print("📝 Pushing business name overrides to Unity Catalog...")
@@ -377,6 +386,32 @@ def sync():
     except Exception as e:
         print(f"    Could not fetch grants in bulk: {e}")
 
+    namespace_permissions_data = []
+    try:
+        with get_sql_connection() as conn, conn.cursor() as cursor:
+            # NULL schema_name identifies a catalog grant. Cache owners' implicit
+            # usage privileges at the specific level they own.
+            cursor.execute("""
+                SELECT catalog_name, CAST(NULL AS STRING) AS schema_name,
+                       grantee AS principal, privilege_type AS privilege
+                FROM system.information_schema.catalog_privileges
+                WHERE privilege_type IN ('USE CATALOG', 'USE SCHEMA', 'ALL PRIVILEGES')
+                UNION
+                SELECT catalog_name, schema_name, grantee, privilege_type
+                FROM system.information_schema.schema_privileges
+                WHERE privilege_type IN ('USE SCHEMA', 'ALL PRIVILEGES')
+                UNION
+                SELECT catalog_name, CAST(NULL AS STRING), catalog_owner, 'USE CATALOG'
+                FROM system.information_schema.catalogs
+                UNION
+                SELECT catalog_name, schema_name, schema_owner, 'USE SCHEMA'
+                FROM system.information_schema.schemata
+            """)
+            grants = cursor.fetchall_as_pandas().astype(object)
+            namespace_permissions_data = grants.where(grants.notna(), None).to_dict("records")
+    except Exception as e:
+        print(f"    Could not fetch catalog and schema grants. Health will omit affected schemas: {e}")
+
     print("🔗 Fetching lineage...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
         for entries in executor.map(lambda fn: fetch_lineage(w, fn), table_full_names):
@@ -452,6 +487,7 @@ def sync():
     print("📂 Loading data into SQL Warehouse...")
     with get_sql_connection() as conn:
         with conn.cursor() as cursor:
+            cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.namespace_permissions_cache")
             cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata")
             cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.columns_metadata")
             cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache")
@@ -499,6 +535,12 @@ def sync():
                     f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_embedding_cache VALUES (%(table_full_name)s, %(embedding)s)",
                     embeddings_data
                 )
+            if namespace_permissions_data:
+                cursor.executemany(
+                    f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.namespace_permissions_cache "
+                    "VALUES (%(catalog_name)s, %(schema_name)s, %(principal)s, %(privilege)s)",
+                    namespace_permissions_data,
+                )
 
     # Fetch audit_log for DuckDB export (rebuild from Databricks each sync)
     audit_log_data = []
@@ -513,7 +555,11 @@ def sync():
 
     print("✅ Sync completed successfully.")
     push_business_name_overrides()
-    write_duckdb(tables_data, columns_data, permissions_data, lineage_data, tags_data, data_quality_data, audit_log_data, embeddings_data)
+    write_duckdb(
+        tables_data, columns_data, permissions_data, lineage_data, tags_data,
+        data_quality_data, audit_log_data, embeddings_data,
+        namespace_permissions_data=namespace_permissions_data,
+    )
 
 
 def write_duckdb(
@@ -525,6 +571,8 @@ def write_duckdb(
     data_quality_data: list = None,
     audit_log_data: list = None,
     embeddings_data: list = None,
+    *,
+    namespace_permissions_data: list = None,
 ) -> None:
     """Export sync data to a local DuckDB file for fast local queries."""
     duckdb_path = os.getenv("DUCKDB_PATH", "")
@@ -553,6 +601,11 @@ def write_duckdb(
             ["table_full_name", "column_name", "data_type", "comment"]),
         "permissions_cache": pd.DataFrame(permissions_data) if permissions_data else _empty(
             ["table_full_name", "principal", "privilege"]),
+        "namespace_permissions_cache": pd.DataFrame(
+            namespace_permissions_data,
+            columns=["catalog_name", "schema_name", "principal", "privilege"],
+            dtype="string",
+        ),
         "lineage_cache": pd.DataFrame(lineage_data) if lineage_data else _empty(
             ["table_full_name", "direction", "entity_full_name", "entity_type"]),
         "object_tags": pd.DataFrame(tags_data) if tags_data else _empty(
