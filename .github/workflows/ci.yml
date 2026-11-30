@@ -119,10 +119,16 @@ jobs:
         with:
           filters: |
             docker:
+              - '.github/workflows/ci.yml'
               - 'Dockerfile'
               - 'docker-compose.yml'
               - 'requirements.txt'
               - 'constraints.txt'
+              - 'app.py'
+              - 'src/auth.py'
+              - 'src/db/queries.py'
+              - 'src/pages/catalog.py'
+              - 'src/ui/cards/health.py'
               - '.streamlit/**'
               - 'scripts/**'
               - 'assets/**'
@@ -232,6 +238,15 @@ jobs:
               assert coverage.set_index("schema_name")["total"].to_dict() == {
                   schema: 600 for schema in expected_schemas
               }, persona
+
+              if persona == "finance":
+                  app.session_state["group_filter"] = "SELECT_ALL_USERS"
+              app.query_params["tab"] = "catalog"
+              app.run()
+              assert not app.error and not app.exception, persona
+              tree_buttons = [b.key for b in app.button if b.key and b.key.startswith("tree_")]
+              assert {key.split(".")[1] for key in tree_buttons} == expected_schemas, persona
+              assert len(tree_buttons) == 50 * len(expected_schemas), persona
 
           assert len(visible_tables["admin"]) == 2400
           department_tables = [visible_tables[role] for role in ("finance", "research", "hr", "it")]

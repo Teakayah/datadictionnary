@@ -8,16 +8,16 @@ import logging
 import html as _html
 from src.i18n import t
 from src.ui.cards._shared import _dq_grade, _render_empty_state
-from src.db.queries import get_authorized_tables
+from src.db.queries import get_catalog_browser_tables
 
-def render_catalog_browser(groups: list[str]) -> None:
+def render_catalog_browser(groups: tuple[str, ...]) -> None:
     """Renders the catalog browser UI.
 
     Displays a searchable tree-like structure of catalogs and schemas containing tables
     that the current user is authorized to view.
 
     Args:
-        groups: A list of Entra ID group IDs the current user belongs to.
+        groups: The authenticated user's Entra ID group IDs.
     """
     st.html(f'''
     <div class="dd-search-hero">
@@ -31,7 +31,7 @@ def render_catalog_browser(groups: list[str]) -> None:
         st.markdown(t("help.catalog_content"))
 
     try:
-        all_data = get_authorized_tables(groups)
+        all_data = get_catalog_browser_tables(groups)
         if all_data is None or all_data.empty or 'catalog_name' not in all_data.columns:
             _render_empty_state("📁", t("catalog.no_catalogs"))
             return
@@ -82,6 +82,7 @@ def render_catalog_browser(groups: list[str]) -> None:
                             )
                             if st.button(f"📄 {tbl}", key=f"tree_{full_n}", help=t("catalog.tree_help"), use_container_width=True):
                                 st.query_params["tab"] = "search"
+                                st.session_state.pop("group_filter", None)
                                 st.session_state["dd_search_override"] = tbl
                                 st.session_state["dd_nav_select"] = full_n
                                 st.rerun()

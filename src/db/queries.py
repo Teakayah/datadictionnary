@@ -24,6 +24,7 @@ from src.demo.data import (
     _DEMO_LINEAGE,
     _DEMO_COLUMNS,
     _DEMO_GRANTS,
+    _DEMO_SCHEMA_GROUPS,
     _DEMO_GLOSSARY,
 )
 
@@ -242,6 +243,63 @@ def get_authorized_tables(groups):
     """
     )  # nosec B608
     return run_query(sql_query, params)
+
+
+def _visible_catalog_tables(groups: tuple[str, ...]) -> tuple[str, dict]:
+    """Build the shared SQL scope for catalog browsing and health metrics."""
+    group_ph, params = _build_auth_filters(groups)
+    cache = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    return f"""
+        WITH visible_tables AS (
+            SELECT m.full_name, m.catalog_name, m.schema_name, m.table_name, m.comment
+            FROM {cache}.tables_metadata m
+            WHERE EXISTS (
+                SELECT 1 FROM {cache}.namespace_permissions_cache g
+                WHERE g.catalog_name = m.catalog_name AND g.schema_name IS NULL
+                  AND g.privilege IN ('USE CATALOG', 'ALL PRIVILEGES')
+                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
+            )
+            AND EXISTS (
+                SELECT 1 FROM {cache}.namespace_permissions_cache g
+                WHERE g.catalog_name = m.catalog_name
+                  AND (g.schema_name = m.schema_name OR g.schema_name IS NULL)
+                  AND g.privilege IN ('USE SCHEMA', 'ALL PRIVILEGES')
+                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
+            )
+            AND EXISTS (
+                SELECT 1 FROM {cache}.permissions_cache p
+                WHERE p.table_full_name = m.full_name
+                  AND (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
+            )
+        )
+    """, params  # nosec B608
+
+
+def _demo_visible_catalog_tables(groups: tuple[str, ...]) -> pd.DataFrame:
+    principals = set(groups) | {"SELECT_ALL_USERS"}
+    visible = [
+        row.full_name for row in _DEMO_TABLES.itertuples(index=False)
+        if principals.intersection(_DEMO_SCHEMA_GROUPS.get((row.catalog_name, row.schema_name), ()))
+        and row.full_name in _DEMO_GRANTS
+        and principals.intersection(_DEMO_GRANTS[row.full_name]["principal"])
+    ]
+    return _DEMO_TABLES[_DEMO_TABLES["full_name"].isin(visible)]
+
+
+def get_catalog_browser_tables(groups: tuple[str, ...]) -> pd.DataFrame:
+    """Load tables with catalog, schema, and table access for the Catalog browser."""
+    if is_demo_mode():
+        return _demo_visible_catalog_tables(groups)
+
+    visible_tables, params = _visible_catalog_tables(groups)
+    query = f"""
+        {visible_tables}
+        SELECT m.catalog_name, m.schema_name, m.table_name, dq.dq_score
+        FROM visible_tables m
+        LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq
+          ON m.full_name = dq.table_full_name
+    """  # nosec B608
+    return run_query(query, params, cache=False)
 
 
 def _fixture_multi_hop_lineage(table_full_name: str, depth: int, groups: tuple[str, ...]):

@@ -265,15 +265,17 @@ class TestAuthSecurity:
         assert "Catalog" in html
 
     def test_permission_filtering_catalog_tab(self, monkeypatch):
-        """Catalog browser must pass user groups to get_authorized_tables."""
+        """Catalog browser uses authenticated groups and both permission caches."""
         monkeypatch.setenv("DEMO_DATA", "false")
         sql_returns(make_tables_df())
         at = authenticated_app(tab="catalog")
+        at.session_state["group_filter"] = "SELECT_ALL_USERS"
         at.run()
         cursor = get_db_cursor()
-        executed = [call[0][0] for call in cursor.execute.call_args_list]
-        assert any("permissions_cache" in q for q in executed), \
-            "Catalog tab must query with permission filtering"
+        query, params = next(call.args for call in cursor.execute.call_args_list if "visible_tables" in call.args[0])
+        assert ".namespace_permissions_cache" in query
+        assert ".permissions_cache" in query
+        assert set(params.values()) == {"finance_dept_id", "all_employees_id"}
 
     def test_permission_filtering_health_tab(self, monkeypatch):
         """Health tab must pass user groups to get_authorized_tables."""

@@ -18,7 +18,7 @@ import streamlit as st
 from src.ui.cards._shared import _render_empty_state
 
 from src.config import CATALOG_CACHE, SCHEMA_CACHE, is_demo_mode
-from src.db.queries import _build_auth_filters, run_query
+from src.db.queries import _demo_visible_catalog_tables, _visible_catalog_tables, run_query
 from src.i18n import t, format_number
 from src.personalization import is_power_user
 
@@ -32,58 +32,16 @@ class HealthMetrics:
     n_cols: int
 
 
-def _visible_health_tables(groups: tuple) -> tuple[str, dict]:
-    group_ph, params = _build_auth_filters(groups)
-    cache = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
-    return f"""
-        WITH visible_tables AS (
-            SELECT m.full_name, m.catalog_name, m.schema_name, m.table_name, m.comment
-            FROM {cache}.tables_metadata m
-            WHERE EXISTS (
-                SELECT 1 FROM {cache}.namespace_permissions_cache g
-                WHERE g.catalog_name = m.catalog_name AND g.schema_name IS NULL
-                  AND g.privilege IN ('USE CATALOG', 'ALL PRIVILEGES')
-                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
-            )
-            AND EXISTS (
-                SELECT 1 FROM {cache}.namespace_permissions_cache g
-                WHERE g.catalog_name = m.catalog_name
-                  AND (g.schema_name = m.schema_name OR g.schema_name IS NULL)
-                  AND g.privilege IN ('USE SCHEMA', 'ALL PRIVILEGES')
-                  AND (g.principal IN ({group_ph}) OR g.principal = 'SELECT_ALL_USERS')
-            )
-            AND EXISTS (
-                SELECT 1 FROM {cache}.permissions_cache p
-                WHERE p.table_full_name = m.full_name
-                  AND (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
-            )
-        )
-    """, params  # nosec B608
-
-
-def _demo_health_tables(groups: tuple) -> pd.DataFrame:
-    from src.demo.data import _DEMO_GRANTS, _DEMO_SCHEMA_GROUPS, _DEMO_TABLES
-
-    principals = set(groups) | {"SELECT_ALL_USERS"}
-    visible = [
-        row.full_name for row in _DEMO_TABLES.itertuples(index=False)
-        if principals.intersection(_DEMO_SCHEMA_GROUPS.get((row.catalog_name, row.schema_name), ()))
-        and row.full_name in _DEMO_GRANTS
-        and principals.intersection(_DEMO_GRANTS[row.full_name]["principal"])
-    ]
-    return _DEMO_TABLES[_DEMO_TABLES["full_name"].isin(visible)]
-
-
 def _get_table_health_stats(groups: tuple) -> pd.DataFrame:
     """Fetch table-level coverage stats grouped by schema with SQL push-down."""
     if is_demo_mode():
-        tables = _demo_health_tables(groups)
+        tables = _demo_visible_catalog_tables(groups)
         described = tables["table_description"].fillna("").str.strip().ne("")
         return tables.assign(described=described).groupby(
             ["catalog_name", "schema_name"], as_index=False,
         ).agg(total=("full_name", "count"), described=("described", "sum"))
 
-    visible_tables, params = _visible_health_tables(groups)
+    visible_tables, params = _visible_catalog_tables(groups)
     query = f"""
         {visible_tables}
         SELECT
@@ -103,7 +61,7 @@ def _get_column_health_stats(groups: tuple) -> tuple[int, int]:
     if is_demo_mode():
         return 0, 0
     
-    visible_tables, params = _visible_health_tables(groups)
+    visible_tables, params = _visible_catalog_tables(groups)
     query = f"""
         {visible_tables}
         SELECT
@@ -121,10 +79,10 @@ def _get_column_health_stats(groups: tuple) -> tuple[int, int]:
 def _get_undocumented_priority(groups: tuple, limit: int = 5) -> pd.DataFrame:
     """Identify undocumented tables with SQL push-down."""
     if is_demo_mode():
-        tables = _demo_health_tables(groups)
+        tables = _demo_visible_catalog_tables(groups)
         return tables[tables["table_description"].fillna("").str.strip().eq("")].head(limit)
 
-    visible_tables, params = _visible_health_tables(groups)
+    visible_tables, params = _visible_catalog_tables(groups)
     params["limit"] = limit
 
     query = f"""

@@ -71,6 +71,7 @@ docker compose up --build --wait
 Open [Data Dictionary](http://127.0.0.1:8501) on the machine running Docker. Choose **Admin** to see all 2,400 tables in Search. Sign out and select **Finance**, **Research**, **HR**, or **IT** to show that each persona sees its own tables and any shared tables it can access. The demo requires no Entra ID or Databricks credentials.
 
 Open **Health** to compare documentation coverage by persona. Each department sees its own schema and its 600 tables. The demo Admin persona has grants for all four schemas.
+The **Catalog** browser uses the same grants to filter its catalog and schema tree.
 
 If the first startup is still waiting, run `docker compose logs -f dd-app` in a second terminal to see the catalog generation progress.
 
