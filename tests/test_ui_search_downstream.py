@@ -2,6 +2,51 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 import pandas as pd
 
+def test_multi_hop_lineage_checks_permissions_at_each_hop(monkeypatch):
+    import duckdb
+    from src.db.duckdb_adapter import _to_duckdb_sql
+    from src.db.queries import get_multi_hop_lineage
+
+    with duckdb.connect() as con:
+        con.execute("ATTACH ':memory:' AS data_governance")
+        con.execute("CREATE SCHEMA data_governance.dictionary_cache")
+        con.execute("""CREATE TABLE data_governance.dictionary_cache.lineage_cache AS
+            SELECT * FROM (VALUES
+                ('root', 'DOWNSTREAM', 'visible', 'TABLE'),
+                ('visible', 'downstream', 'public', 'TABLE'),
+                ('visible', 'UPSTREAM', 'unrelated', 'TABLE'),
+                ('root', 'DOWNSTREAM', 'private', 'PRODUCTION'),
+                ('private', 'DOWNSTREAM', 'behind_private', 'TABLE'),
+                ('public', 'DOWNSTREAM', 'third_hop', 'TABLE')
+            ) AS edges(table_full_name, direction, entity_full_name, entity_type)
+        """)
+        con.execute("""CREATE TABLE data_governance.dictionary_cache.permissions_cache AS
+            SELECT * FROM (VALUES
+                ('visible', 'finance'),
+                ('public', 'SELECT_ALL_USERS'),
+                ('unrelated', 'finance'),
+                ('private', 'hr'),
+                ('behind_private', 'finance'),
+                ('third_hop', 'finance')
+            ) AS grants(table_full_name, principal)
+        """)
+
+        def query(sql, params):
+            return con.execute(*_to_duckdb_sql(sql, params)).fetchdf()
+
+        monkeypatch.setenv("DEMO_DATA", "false")
+        monkeypatch.setattr("src.db.queries._duckdb_available", lambda: True)
+        monkeypatch.setattr("src.db.queries._run_duckdb_query", query)
+        get_multi_hop_lineage.clear()
+        try:
+            result = get_multi_hop_lineage("root", depth=2, groups=("finance",))
+            assert set(result[["entity_full_name", "depth"]].itertuples(index=False, name=None)) == {
+                ("visible", 1), ("public", 2),
+            }
+        finally:
+            get_multi_hop_lineage.clear()
+
+
 def test_search_downstream_critical():
     def render_search():
         import streamlit as st
@@ -36,9 +81,9 @@ def test_search_downstream_critical():
     }])
 
     mock_lineage = pd.DataFrame({
-        "direction": ["downstream"],
-        "entity_type": ["certified dashboard"],
-        "node": ["some_dashboard"]
+        "direction": ["DOWNSTREAM", "downstream", "DOWNSTREAM", "UPSTREAM", "DOWNSTREAM"],
+        "entity_type": ["certified dashboard", "TABLE", "TABLE", "TABLE", "TABLE"],
+        "entity_full_name": ["dashboard", "summary", "summary", "source", "main.sales.orders"],
     })
 
     with patch("src.pages.search.get_authorized_tables", return_value=mock_authorized), \
@@ -62,6 +107,11 @@ def test_search_downstream_critical():
                 found = True
 
         assert found is True, f"Critical warning not found. Markdowns: {[m.value for m in at.markdown]}"
+        assert any(
+            'dd-section-count">2</span>' in md.value
+            for md in at.markdown
+            if "detail.section_downstream" in md.value
+        )
 
 
 def test_search_downstream_exception():
@@ -103,3 +153,4 @@ def test_search_downstream_exception():
 
         at.run()
         assert not at.exception
+        assert any(caption.value == "detail.downstream_unavailable" for caption in at.caption)

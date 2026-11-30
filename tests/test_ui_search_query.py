@@ -754,15 +754,6 @@ def test_uncovered_lines_search():
                 btn.click().run()
                 break
 
-        # Test fullscreen lineage button (line 571)
-        at.session_state["_dd_sticky_nav"] = "main.sales.orders"
-        at.run()
-
-        for btn in at.button:
-            if btn.key and btn.key.startswith("expand_lin_"):
-                btn.click().run()
-                break
-
         assert not at.exception
 
 

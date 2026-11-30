@@ -170,6 +170,9 @@ def run_query(query, params=None):
             return _DEMO_TABLES
         fn = p.get("table_full_name") or p.get("full_name") or p.get("fn", "")
         if "lineage_cache" in query:
+            if "start_fn" in p:
+                groups = tuple(value for key, value in p.items() if key.startswith("lin_g_"))
+                return get_multi_hop_lineage(p["start_fn"], depth=p["max_depth"], groups=groups)
             return _DEMO_LINEAGE.get(
                 fn,
                 pd.DataFrame(columns=["direction", "entity_full_name", "entity_type"]),
@@ -239,48 +242,71 @@ def get_authorized_tables(groups):
     return run_query(sql_query, params)
 
 
+def _fixture_multi_hop_lineage(table_full_name: str, depth: int, groups: tuple[str, ...]):
+    allowed = get_authorized_table_names(groups)
+    frontier = {(table_full_name, None)}
+    rows = []
+    for hop in range(1, depth + 1):
+        next_frontier = set()
+        for source, path_direction in frontier:
+            edges = _DEMO_LINEAGE.get(source)
+            if edges is None:
+                continue
+            for edge in edges.to_dict("records"):
+                target = edge["entity_full_name"]
+                direction = edge["direction"].upper()
+                if target in allowed and (path_direction is None or direction == path_direction):
+                    rows.append({**edge, "table_full_name": source, "direction": direction, "depth": hop})
+                    next_frontier.add((target, direction))
+        frontier = next_frontier
+    return pd.DataFrame(rows, columns=["table_full_name", "direction", "entity_full_name", "entity_type", "depth"])
+
+
 @st.cache_data(ttl="1h", show_spinner=False)
-def get_multi_hop_lineage(table_full_name: str, depth: int = 1):
-    """Fetch lineage edges up to a given depth.
+def get_multi_hop_lineage(table_full_name: str, depth: int = 1, *, groups: tuple[str, ...] = ()):
+    """Fetch visible lineage edges, following each path in its original direction."""
+    if is_demo_mode():
+        return _fixture_multi_hop_lineage(table_full_name, depth, groups)
 
-    Args:
-        table_full_name (str): The Unity Catalog full name of the table to trace.
-        depth (int): The maximum number of hops to traverse up/downstream. Defaults to 1.
-
-    Returns:
-        pd.DataFrame: A pandas DataFrame containing lineage edges with columns for direction, entity name, entity type, and depth.
-    """
+    placeholders, params = _build_auth_filters(groups)
+    visible = f"""
+        EXISTS (
+            SELECT 1 FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p
+            WHERE p.table_full_name = l.entity_full_name
+              AND (p.principal IN ({placeholders}) OR p.principal = 'SELECT_ALL_USERS')
+        )
+    """  # nosec B608
     sql_query = (
         f"""
         WITH RECURSIVE lineage_cte AS (
             SELECT
-                table_full_name,
-                direction,
-                entity_full_name,
-                entity_type,
+                l.table_full_name,
+                UPPER(l.direction) AS direction,
+                l.entity_full_name,
+                l.entity_type,
                 1 AS depth
-            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache
-            WHERE table_full_name = %(fn)s
+            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache l
+            WHERE l.table_full_name = %(fn)s AND %(depth)s > 0 AND {visible}
 
             UNION ALL
 
             SELECT
-                lc.table_full_name,
-                lc.direction,
-                lc.entity_full_name,
-                lc.entity_type,
+                l.table_full_name,
+                UPPER(l.direction),
+                l.entity_full_name,
+                l.entity_type,
                 cte.depth + 1
-            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache lc
+            FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.lineage_cache l
             JOIN lineage_cte cte
-              ON lc.table_full_name = cte.entity_full_name
-             AND lc.direction = cte.direction
-            WHERE cte.depth < %(depth)s
+              ON l.table_full_name = cte.entity_full_name
+             AND UPPER(l.direction) = cte.direction
+            WHERE cte.depth < %(depth)s AND {visible}
         )
         SELECT * FROM lineage_cte
     """
     )  # nosec B608
 
-    return run_query(sql_query, {"fn": table_full_name, "depth": depth})
+    return run_query(sql_query, {"fn": table_full_name, "depth": depth, **params})
 
 
 # Hybrid fusion weights: keyword (BM25-style 0-5 score) vs semantic rank.

@@ -32,7 +32,6 @@ from src.ui.cards.detail import (
 from src.ui.lineage import (
     _build_lineage_graph,
     _trigger_lineage_navigation,
-    render_lineage_fullscreen,
     render_lineage_graph,
 )
 from src.ui.cards._shared import _render_empty_state
@@ -465,32 +464,33 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
             st.markdown(f'<p style="font-size:13px;color:var(--ink-40);padding:12px 0">{_html.escape(t("detail.no_grants"))}</p>', unsafe_allow_html=True)
 
         # Downstream impact
+        _n_downstream = 0
+        _has_critical = False
         try:
-            _downstream = get_multi_hop_lineage(full_name, depth=2)
-            _ds_rows = (
-                # ⚡ Bolt: Use .to_numpy() to skip index alignment overhead
-                _downstream[_downstream["direction"].to_numpy() == "downstream"]
-                if _downstream is not None and not _downstream.empty and "direction" in _downstream.columns
-                else None
-            )
-            _n_downstream = len(_ds_rows) if _ds_rows is not None else 0
-            _has_critical = (
-                _ds_rows["entity_type"].str.lower().str.contains("certified|production", na=False).any()
-                if _n_downstream > 0 and "entity_type" in _ds_rows.columns
-                else False
-            )
+            _lineage = get_multi_hop_lineage(full_name, depth=2, groups=tuple(query_groups))
+            if _lineage is not None and {"direction", "entity_full_name"} <= set(_lineage.columns):
+                _targets = _lineage["entity_full_name"]
+                _ds_rows = _lineage[
+                    _lineage["direction"].str.upper().eq("DOWNSTREAM") & _targets.ne(full_name)
+                ]
+                _n_downstream = _ds_rows["entity_full_name"].nunique()
+                if "entity_type" in _ds_rows.columns:
+                    _has_critical = _ds_rows["entity_type"].str.contains("certified|production", case=False, na=False).any()
         except Exception:
-            _n_downstream = 0
-            _has_critical = False
+            logging.exception("Could not calculate downstream impact for %s", full_name)
+            _n_downstream = None
 
+        _downstream_badge = format_number(_n_downstream) if _n_downstream is not None else "—"
         st.markdown(
             f'<div class="dd-section-header">'
             f'<span class="dd-eyebrow" style="margin-bottom:0">{t("detail.section_downstream")}</span>'
-            f'<span class="dd-section-count">{format_number(_n_downstream)}</span>'
+            f'<span class="dd-section-count">{_downstream_badge}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
-        if _n_downstream == 0:
+        if _n_downstream is None:
+            st.caption(t("detail.downstream_unavailable"))
+        elif _n_downstream == 0:
             st.markdown(
                 f'<p style="font-size:13px;color:var(--ink-40);padding:4px 0 12px">'
                 f'{_html.escape(t("detail.downstream_none"))}</p>',
@@ -505,7 +505,7 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
                 )
             st.markdown(
                 f'<p style="font-family:var(--font-mono);font-size:12px;color:var(--ink-60);'
-                f'padding:0 0 12px;">{_html.escape(t("detail.downstream_count", n=_n_downstream))}</p>',
+                f'padding:0 0 12px;">{_html.escape(t("detail.downstream_scope"))}</p>',
                 unsafe_allow_html=True,
             )
 
@@ -564,24 +564,20 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
                     existing_links.add(link_pair)
                     graph_links.append({"from": full_name, "to": _rel_full})
 
-        _lin_hdr_col, _lin_btn_col = st.columns([11, 1])
-        with _lin_hdr_col:
-            st.markdown(
-                f'<div class="dd-section-header">'
-                f'<span class="dd-eyebrow" style="margin-bottom:0">{t("detail.section_lineage")} & {t("detail.section_related")}</span>'
-                f'<span class="dd-section-count">{t("detail.related_count", formatted_count=format_number(n_related))}</span>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-        with _lin_btn_col:
-            if st.button("⤢", key=f"expand_lin_{full_name}", help=t("detail.expand_lineage"), use_container_width=True):
-                render_lineage_fullscreen(graph_nodes, graph_links, full_name)
+        st.markdown(
+            f'<div class="dd-section-header">'
+            f'<span class="dd-eyebrow" style="margin-bottom:0">{t("detail.section_lineage")} & {t("detail.section_related")}</span>'
+            f'<span class="dd-section-count">{t("detail.related_count", formatted_count=format_number(n_related))}</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
 
         _lin_nav_target = render_lineage_graph(
             graph_nodes,
             graph_links,
             height=350,
             key=f"lin_vis_{full_name}",
+            full_name=full_name,
         )
         _trigger_lineage_navigation(_lin_nav_target, full_name)
         st.markdown(
