@@ -167,6 +167,10 @@ Resolved REDIS_URL (externalUrl takes precedence over in-chart Redis service).
 {{- if .Values.redis.externalUrl }}
 {{- .Values.redis.externalUrl }}
 {{- else if .Values.redis.enabled }}
-{{- printf "redis://%s:%d" (include "data-dictionary.redisFullname" .) (int .Values.redis.port) }}
+{{- $scheme := "redis" }}
+{{- if and .Values.redis.tls .Values.redis.tls.enabled }}
+{{- $scheme = "rediss" }}
+{{- end }}
+{{- printf "%s://%s:%d" $scheme (include "data-dictionary.redisFullname" .) (int .Values.redis.port) }}
 {{- end }}
 {{- end }}

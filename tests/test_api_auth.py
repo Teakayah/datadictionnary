@@ -223,11 +223,22 @@ class TestFetchGroupsGraph:
         no_http.assert_not_called()
 
     def test_fetches_from_graph_on_cache_miss(self, monkeypatch):
+        monkeypatch.setenv("CLIENT_SECRET", "test-secret")
+        monkeypatch.setenv("CLIENT_ID", "test-client")
+        token_resp = MagicMock()
+        token_resp.json.return_value = {"access_token": "graph-obo-token"}
+        token_resp.raise_for_status = MagicMock()
+
         graph_resp = MagicMock()
         graph_resp.json.return_value = {"value": ["g1", "g2"]}
         graph_resp.raise_for_status = MagicMock()
 
-        async def _fake_post(*a, **kw):
+        calls = []
+
+        async def _fake_post(url, **kw):
+            calls.append((url, kw))
+            if "oauth2/v2.0/token" in url:
+                return token_resp
             return graph_resp
 
         with patch("src.api.auth.cache_key", return_value="ck"), \
@@ -238,14 +249,24 @@ class TestFetchGroupsGraph:
                 return_value=MagicMock(post=AsyncMock(side_effect=_fake_post))
             )
             mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-            result = _run(_fetch_groups_graph("token", "oid-1"))
+            result = _run(_fetch_groups_graph("api-jwt-token", "oid-1"))
 
         assert result == ["g1", "g2"]
+        assert len(calls) == 2
+        assert "oauth2/v2.0/token" in calls[0][0]
+        assert calls[0][1]["data"]["grant_type"] == "urn:ietf:params:oauth:grant-type:jwt-bearer"
+        assert calls[0][1]["data"]["assertion"] == "api-jwt-token"
+        assert calls[0][1]["data"]["scope"] == "https://graph.microsoft.com/.default"
+        assert calls[1][0] == "https://graph.microsoft.com/v1.0/me/getMemberObjects"
+        assert calls[1][1]["headers"]["Authorization"] == "Bearer graph-obo-token"
 
-    def test_returns_empty_list_on_http_error(self, monkeypatch):
+    def test_returns_empty_list_on_http_error_without_caching(self, monkeypatch):
+        monkeypatch.setenv("CLIENT_SECRET", "test-secret")
+        monkeypatch.setenv("CLIENT_ID", "test-client")
+        set_mock = AsyncMock()
         with patch("src.api.auth.cache_key", return_value="ck"), \
              patch("src.api.auth.rcache_get", AsyncMock(return_value=None)), \
-             patch("src.api.auth.rcache_set", AsyncMock()), \
+             patch("src.api.auth.rcache_set", set_mock), \
              patch("httpx.AsyncClient") as mock_cls:
             mock_cls.return_value.__aenter__ = AsyncMock(
                 return_value=MagicMock(
@@ -256,21 +277,164 @@ class TestFetchGroupsGraph:
             result = _run(_fetch_groups_graph("token", "oid-1"))
 
         assert result == []
+        set_mock.assert_not_awaited()
+
+    def test_missing_client_secret_fails_closed_without_caching(self, monkeypatch):
+        monkeypatch.delenv("CLIENT_SECRET", raising=False)
+        monkeypatch.setattr(auth_mod, "CLIENT_SECRET", "")
+        set_mock = AsyncMock()
+        with patch("src.api.auth.cache_key", return_value="ck"), \
+             patch("src.api.auth.rcache_get", AsyncMock(return_value=None)), \
+             patch("src.api.auth.rcache_set", set_mock), \
+             patch("httpx.AsyncClient") as no_http:
+            result = _run(_fetch_groups_graph("api-jwt-token", "oid-1"))
+
+        assert result == []
+        no_http.assert_not_called()
+        set_mock.assert_not_awaited()
+
+    def test_pagination_follows_graph_next_link_and_rejects_untrusted_host(self, monkeypatch):
+        monkeypatch.setenv("CLIENT_SECRET", "test-secret")
+        monkeypatch.setenv("CLIENT_ID", "test-client")
+        token_resp = MagicMock()
+        token_resp.json.return_value = {"access_token": "graph-token"}
+        token_resp.raise_for_status = MagicMock()
+
+        page1 = MagicMock()
+        page1.json.return_value = {
+            "value": ["g1"],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page2",
+        }
+        page1.raise_for_status = MagicMock()
+
+        page2 = MagicMock()
+        page2.json.return_value = {
+            "value": ["g2"],
+            "@odata.nextLink": "https://evil.example.com/steal-token",
+        }
+        page2.raise_for_status = MagicMock()
+
+        async def _fake_post(url, **kw):
+            return token_resp if "oauth2/v2.0/token" in url else page1
+
+        get_mock = AsyncMock(return_value=page2)
+        with patch("src.api.auth.cache_key", return_value="ck"), \
+             patch("src.api.auth.rcache_get", AsyncMock(return_value=None)), \
+             patch("src.api.auth.rcache_set", AsyncMock()), \
+             patch("httpx.AsyncClient") as mock_cls:
+            mock_cls.return_value.__aenter__ = AsyncMock(
+                return_value=MagicMock(post=AsyncMock(side_effect=_fake_post), get=get_mock)
+            )
+            mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+            result = _run(_fetch_groups_graph("api-jwt", "oid-1"))
+
+        assert result == ["g1", "g2"]
+        get_mock.assert_awaited_once_with(
+            "https://graph.microsoft.com/v1.0/$page2",
+            headers={"Authorization": "Bearer graph-token"},
+        )
 
     def test_writes_groups_to_cache(self, monkeypatch):
+        monkeypatch.setenv("CLIENT_SECRET", "test-secret")
+        monkeypatch.setenv("CLIENT_ID", "test-client")
         set_mock = AsyncMock()
+        token_resp = MagicMock()
+        token_resp.json.return_value = {"access_token": "graph-token"}
+        token_resp.raise_for_status = MagicMock()
+
         graph_resp = MagicMock()
         graph_resp.json.return_value = {"value": ["g1"]}
         graph_resp.raise_for_status = MagicMock()
+
+        async def _fake_post(url, **kw):
+            return token_resp if "oauth2/v2.0/token" in url else graph_resp
 
         with patch("src.api.auth.cache_key", return_value="ck"), \
              patch("src.api.auth.rcache_get", AsyncMock(return_value=None)), \
              patch("src.api.auth.rcache_set", set_mock), \
              patch("httpx.AsyncClient") as mock_cls:
             mock_cls.return_value.__aenter__ = AsyncMock(
-                return_value=MagicMock(post=AsyncMock(return_value=graph_resp))
+                return_value=MagicMock(post=AsyncMock(side_effect=_fake_post))
             )
             mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
             _run(_fetch_groups_graph("token", "oid-1"))
 
         set_mock.assert_awaited_once_with("ck", ["g1"], ttl=3600)
+
+
+class TestJwksRotationAndRoles:
+    def setup_method(self):
+        auth_mod._jwks_cache = {}
+        auth_mod._jwks_fetched_at = 0.0
+
+    def test_jwks_kid_miss_triggers_single_force_refresh(self, monkeypatch):
+        from jose import jwt as jose_jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.backends import default_backend
+        import base64
+
+        key = rsa.generate_private_key(65537, 2048, default_backend())
+        pub = key.public_key().public_numbers()
+
+        def _b64(n):
+            return base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+
+        rotated_jwks = {
+            "keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "new-kid", "n": _b64(pub.n), "e": _b64(pub.e)}]
+        }
+        stale_jwks = {"keys": [{"kty": "RSA", "kid": "old-kid"}]}
+
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "t1")
+        monkeypatch.setattr(auth_mod, "ISSUER", "https://login.microsoftonline.com/t1/v2.0")
+        monkeypatch.setenv("API_AUDIENCE", "aud1")
+        _set_mock_auth_env(monkeypatch, False)
+
+        claims = {
+            "oid": "u1",
+            "preferred_username": "u@example.com",
+            "name": "U",
+            "aud": "aud1",
+            "iss": "https://login.microsoftonline.com/t1/v2.0",
+            "exp": int(time.time()) + 3600,
+            "iat": int(time.time()),
+            "groups": ["g1"],
+            "roles": ["service_operator"],
+        }
+        token = jose_jwt.encode(claims, key, algorithm="RS256", headers={"kid": "new-kid"})
+
+        get_jwks_mock = AsyncMock(side_effect=[stale_jwks, rotated_jwks])
+        with patch.object(auth_mod, "_get_jwks", get_jwks_mock):
+            user = _run(validate_token(token))
+
+        assert get_jwks_mock.await_count == 2
+        assert get_jwks_mock.await_args_list[1].kwargs == {"force_refresh": True}
+        assert user.roles == ["service_operator"]
+
+    @pytest.mark.parametrize(
+        "token,expected_role",
+        [
+            ("mock-ops-viewer", "operations_viewer"),
+            ("mock-service-operator", "service_operator"),
+            ("mock-brand-admin", "brand_administrator"),
+            ("mock-access-approver", "access_approver"),
+            ("mock-admin", "admin"),
+        ],
+    )
+    def test_mock_scoped_admin_tokens(self, monkeypatch, token, expected_role):
+        _set_mock_auth_env(monkeypatch, True)
+        user = _run(validate_token(token))
+        assert expected_role in user.roles
+        assert auth_mod.has_role(user, expected_role) is True
+        if expected_role == "admin":
+            assert auth_mod.has_role(user, "operations_viewer") is True
+            assert auth_mod.has_role(user, "service_operator") is True
+
+    def test_admin_groups_env_grants_admin_role(self, monkeypatch):
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setenv("ADMIN_GROUPS", "group-a")
+        monkeypatch.setenv("API_AUDIENCE", "test-client-id")
+        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
+             patch("src.api.auth.jwt.decode", return_value=FAKE_CLAIMS):
+            user = _run(validate_token("fake-token"))
+        assert "admin" in user.roles
+        assert auth_mod.has_role(user, "service_operator") is True

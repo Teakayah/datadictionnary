@@ -6,6 +6,8 @@
   "properties": {
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
+    "replicaCount": { "type": "integer", "minimum": 1 },
+    "userDataBackend": { "type": "string", "enum": ["duckdb", "postgres"] },
     "commonLabels": {
       "type": "object",
       "additionalProperties": { "type": "string" }
@@ -128,6 +130,23 @@
         },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "maxmemory": { "type": "string" },
+        "auth": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "passwordSecretKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "existingSecret": { "type": "string" },
+            "certFilename": { "type": "string" },
+            "keyFilename": { "type": "string" },
+            "caFilename": { "type": "string" }
+          }
+        },
         "persistence": {
           "type": "object",
           "properties": {
@@ -161,6 +180,7 @@
         "environment": { "type": "string", "enum": ["production", "staging", "development"] },
         "logLevel": { "type": "string", "enum": ["DEBUG", "INFO", "WARNING", "ERROR"] },
         "redirectUri": { "type": "string" },
+        "userDataBackend": { "type": "string", "enum": ["duckdb", "postgres"] },
         "duckdbPath": { "type": "string" },
         "syncHealthzPort": { "type": "integer", "minimum": 0, "maximum": 65535 },
         "allowedOrigins": { "type": "string" },
@@ -268,5 +288,66 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "properties": {
+            "app": {
+              "properties": {
+                "replicas": { "type": "integer", "maximum": 1 }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "config": {
+              "properties": {
+                "userDataBackend": { "const": "postgres" }
+              },
+              "required": ["userDataBackend"]
+            }
+          },
+          "required": ["config"]
+        },
+        {
+          "properties": {
+            "userDataBackend": { "const": "postgres" }
+          },
+          "required": ["userDataBackend"]
+        }
+      ]
+    },
+    {
+      "anyOf": [
+        {
+          "not": {
+            "properties": {
+              "replicaCount": { "type": "integer", "minimum": 2 }
+            },
+            "required": ["replicaCount"]
+          }
+        },
+        {
+          "properties": {
+            "config": {
+              "properties": {
+                "userDataBackend": { "const": "postgres" }
+              },
+              "required": ["userDataBackend"]
+            }
+          },
+          "required": ["config"]
+        },
+        {
+          "properties": {
+            "userDataBackend": { "const": "postgres" }
+          },
+          "required": ["userDataBackend"]
+        }
+      ]
+    }
+  ]
 }

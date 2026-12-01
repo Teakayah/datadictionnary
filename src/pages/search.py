@@ -28,6 +28,7 @@ from src.ui.cards.detail import (
     render_data_sample,
     render_table_business_name_editor,
     render_table_metadata_editor,
+    render_unified_table_editor,
 )
 from src.ui.lineage import (
     _build_lineage_graph,
@@ -123,10 +124,11 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
         _friendly = str(_friendly).strip() if _friendly else ""
         _bdef = row.get(_bd_col) if hasattr(row, "get") else None
         _bdef = str(_bdef).strip() if _bdef else ""
-        _raw_desc = row.get("table_description", "")
+        _raw_desc_val = row.get("table_description")
+        _raw_desc = "" if _pd.isna(_raw_desc_val) else str(_raw_desc_val or "")
         # Prefer the friendly definition when present; the technical comment
         # stays the fallback so the description rail is never blank.
-        _display_desc = _bdef or (str(_raw_desc) if isinstance(_raw_desc, str) else "")
+        _display_desc = _bdef or _raw_desc
         _desc = _html.escape(_display_desc)
 
         _host = _html.escape(os.getenv("DATABRICKS_HOST", "").strip())
@@ -163,7 +165,8 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
         _score = float(st.session_state[_live_key])
         _grade, _gcls = _dq_grade(_score)
 
-        _steward = _html.escape(str(row.get("steward_email", "")))
+        _raw_steward_val = row.get("steward_email")
+        _raw_steward = "" if _pd.isna(_raw_steward_val) else str(_raw_steward_val or "")
         # When a friendly name is present we promote it to the H1 in the
         # display font and demote the technical table name to a mono sub-line.
         # When absent we keep the original H1 = table_name and skip the
@@ -190,19 +193,21 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
         )
 
         if is_power_user():
-            _c_em, _c_efn = st.columns([1, 1], gap="small")
-            with _c_em:
-                if st.button(t('detail.edit_table_btn'), key=f"edit_tbl_{full_name}", help=t("detail.edit_table_help"), type="secondary", use_container_width=True):
-                    render_table_metadata_editor(full_name, _raw_desc, _steward)
-            with _c_efn:
-                if st.button(t('detail.edit_friendly_name_btn'), key=f"edit_friendly_{full_name}", help=t("detail.edit_friendly_name_help"), type="secondary", use_container_width=True):
-                    render_table_business_name_editor(
-                        full_name,
-                        current_name_en=str(row.get("business_name_en", "") or ""),
-                        current_name_fr=str(row.get("business_name_fr", "") or ""),
-                        current_def_en=str(row.get("business_definition_en", "") or ""),
-                        current_def_fr=str(row.get("business_definition_fr", "") or ""),
-                    )
+            if st.button(
+                t("detail.edit_table_unified_btn"),
+                key=f"edit_tbl_{full_name}",
+                help=t("detail.edit_table_unified_help"),
+                type="secondary",
+            ):
+                render_unified_table_editor(
+                    full_name,
+                    current_desc=_raw_desc,
+                    current_steward=_raw_steward,
+                    current_name_en=str(row.get("business_name_en", "") or ""),
+                    current_name_fr=str(row.get("business_name_fr", "") or ""),
+                    current_def_en=str(row.get("business_definition_en", "") or ""),
+                    current_def_fr=str(row.get("business_definition_fr", "") or ""),
+                )
 
         # Bookmark + full_name row
         _is_bk = full_name in st.session_state.get("bookmarks", set())
@@ -453,12 +458,16 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
                         st.session_state["group_filter"] = "SELECT_ALL_USERS"
                         st.session_state.pop("catalog_search", None)
                         st.session_state.pop("dd_nav_select", None)
+                        st.session_state.pop("_dd_sticky_nav", None)
+                        st.query_params.pop("table", None)
                         st.rerun()
                 else:
                     if st.button(t("detail.search_tables_accessible", principal=principal, privilege=privilege), key=f"grant_{full_name}_{principal}_{privilege}", use_container_width=True):
                         st.session_state["group_filter"] = principal
                         st.session_state.pop("catalog_search", None)
                         st.session_state.pop("dd_nav_select", None)
+                        st.session_state.pop("_dd_sticky_nav", None)
+                        st.query_params.pop("table", None)
                         st.rerun()
         else:
             st.markdown(f'<p style="font-size:13px;color:var(--ink-40);padding:12px 0">{_html.escape(t("detail.no_grants"))}</p>', unsafe_allow_html=True)
@@ -612,6 +621,8 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
                     if st.button(t("detail.open_related"), key=f"rel_{_rel_full}_{i}", type="secondary", use_container_width=True):
                         st.session_state["dd_search_override"] = str(rel.get("table_name", ""))
                         st.session_state["dd_nav_select"] = _rel_full
+                        st.query_params["tab"] = "search"
+                        st.query_params["table"] = _rel_full
                         st.rerun()
 
 
@@ -675,6 +686,141 @@ def _resolve_selected_table_row(
     return row, fn
 
 
+def _apply_facets_and_paginate(
+    df: _pd.DataFrame,
+    key_prefix: str,
+    query_sig: str,
+) -> tuple[_pd.DataFrame, int]:
+    """Render Catalog, Schema, and DQ Grade facets plus configurable pagination."""
+    if df is None or df.empty:
+        return _pd.DataFrame(), 0
+
+    filtered = df.copy()
+    cat_series = (
+        filtered["catalog_name"].fillna("").astype(str)
+        if "catalog_name" in filtered.columns
+        else _pd.Series([""] * len(filtered), index=filtered.index)
+    )
+    sch_series = (
+        filtered["schema_name"].fillna("").astype(str)
+        if "schema_name" in filtered.columns
+        else _pd.Series([""] * len(filtered), index=filtered.index)
+    )
+    dq_series = (
+        filtered["dq_score"]
+        if "dq_score" in filtered.columns
+        else _pd.Series([""] * len(filtered), index=filtered.index)
+    )
+    grade_series = _pd.Series(
+        [_dq_grade(v)[0] for v in dq_series],
+        index=filtered.index,
+    )
+
+    cat_opts = sorted({c for c in cat_series.tolist() if c})
+    with st.container():
+        f_col1, f_col2, f_col3 = st.columns(3, gap="small")
+        with f_col1:
+            sel_cats = st.multiselect(
+                t("search.facet_catalog"),
+                options=cat_opts,
+                placeholder=t("search.facet_all"),
+                key=f"{key_prefix}_facet_catalog",
+            )
+        if sel_cats:
+            cat_mask = cat_series.isin(sel_cats)
+            sch_opts = sorted({s for s in sch_series[cat_mask].tolist() if s})
+        else:
+            sch_opts = sorted({s for s in sch_series.tolist() if s})
+        with f_col2:
+            sel_schs = st.multiselect(
+                t("search.facet_schema"),
+                options=sch_opts,
+                placeholder=t("search.facet_all"),
+                key=f"{key_prefix}_facet_schema",
+            )
+        with f_col3:
+            sel_grades = st.multiselect(
+                t("search.facet_dq_grade"),
+                options=["A", "B", "C", "D"],
+                placeholder=t("search.facet_all"),
+                key=f"{key_prefix}_facet_grade",
+            )
+
+    mask = _pd.Series(True, index=filtered.index)
+    if sel_cats:
+        mask = mask & cat_series.isin(sel_cats)
+    if sel_schs:
+        mask = mask & sch_series.isin(sel_schs)
+    if sel_grades:
+        mask = mask & grade_series.isin(sel_grades)
+    filtered = filtered[mask]
+
+    total_filtered = len(filtered)
+    if total_filtered == 0:
+        return filtered, 0
+
+    page_key = f"{key_prefix}_page"
+    sig_key = f"{key_prefix}_page_sig"
+    size_key = f"{key_prefix}_page_size"
+
+    p_col_info, p_col_size, p_col_prev, p_col_next = st.columns(
+        [4, 2, 1.5, 1.5], gap="small", vertical_alignment="center"
+    )
+    with p_col_size:
+        page_size = int(
+            st.selectbox(
+                t("search.page_size"),
+                options=[25, 50, 100],
+                index=0,
+                key=size_key,
+            )
+        )
+
+    current_sig = (query_sig, tuple(sel_cats), tuple(sel_schs), tuple(sel_grades), page_size)
+    if st.session_state.get(sig_key) != current_sig:
+        st.session_state[sig_key] = current_sig
+        st.session_state[page_key] = 1
+
+    total_pages = max(1, (total_filtered + page_size - 1) // page_size)
+    current_page = max(1, min(int(st.session_state.get(page_key, 1)), total_pages))
+    st.session_state[page_key] = current_page
+
+    start_idx = (current_page - 1) * page_size
+    end_idx = min(start_idx + page_size, total_filtered)
+
+    with p_col_info:
+        st.caption(
+            t(
+                "search.page_indicator",
+                page=current_page,
+                total_pages=total_pages,
+                start=start_idx + 1,
+                end=end_idx,
+                total=total_filtered,
+            )
+        )
+    with p_col_prev:
+        if st.button(
+            t("search.prev_page"),
+            key=f"{key_prefix}_prev_page",
+            disabled=(current_page <= 1),
+            use_container_width=True,
+        ):
+            st.session_state[page_key] = current_page - 1
+            st.rerun()
+    with p_col_next:
+        if st.button(
+            t("search.next_page"),
+            key=f"{key_prefix}_next_page",
+            disabled=(current_page >= total_pages),
+            use_container_width=True,
+        ):
+            st.session_state[page_key] = current_page + 1
+            st.rerun()
+
+    return filtered.iloc[start_idx:end_idx], total_filtered
+
+
 def render_search_page(query_groups: tuple) -> None:
     """Render the search tab: hero, search box, result cards, and table detail panel."""
     active_group = st.session_state.get("group_filter")
@@ -704,19 +850,23 @@ def render_search_page(query_groups: tuple) -> None:
         st.markdown(_help)
 
     linked_table = st.query_params.get("table")
-    if linked_table and "dd_nav_select" not in st.session_state:
+    if linked_table and "dd_nav_select" not in st.session_state and "_dd_sticky_nav" not in st.session_state:
         if st.button(t("search.back_to_results_btn"), key="linked_table_back"):
-            del st.query_params["table"]
+            st.query_params.pop("table", None)
+            st.session_state.pop("_dd_sticky_nav", None)
             st.rerun()
+        if _all_tables is None:
+            st.error(t("search.load_error"))
+            return
         if linked_table not in _auth_full_names:
             st.error(t("detail.unauthorized"))
             return
         selected, full_name = _resolve_selected_table_row(linked_table, _pd.DataFrame(), _all_tables)
-        if selected is not None:
+        if selected is not None and full_name is not None:
+            st.query_params["tab"] = "search"
+            st.query_params["table"] = full_name
             _render_detail_panel(selected, full_name, query_groups)
         return
-    if linked_table:
-        del st.query_params["table"]
 
     if "dd_search_override" in st.session_state:
         _over_q = st.session_state.pop("dd_search_override")
@@ -726,8 +876,11 @@ def render_search_page(query_groups: tuple) -> None:
         _nav_candidate = st.session_state.pop("dd_nav_select")
         if _nav_candidate in _auth_full_names:
             st.session_state["_dd_sticky_nav"] = _nav_candidate
+            st.query_params["tab"] = "search"
+            st.query_params["table"] = _nav_candidate
         else:
             st.session_state.pop("_dd_sticky_nav", None)
+            st.query_params.pop("table", None)
 
     if active_group:
         c1, c2 = st.columns([8, 2], gap="small", vertical_alignment="center")
@@ -739,13 +892,14 @@ def render_search_page(query_groups: tuple) -> None:
         with c2:
             if st.button(t('common.back_btn'), help=t("help.btn_common_back"), use_container_width=True, type="secondary"):
                 st.session_state.pop("group_filter", None)
+                st.query_params.pop("table", None)
                 st.rerun()
 
     if _all_tables is None:
         st.error(t("search.load_error"))
         _table_options = []
     elif _all_tables.empty:
-        _render_empty_state("🔒", t("search.no_access"))
+        _render_empty_state("--", t("search.no_access"))
         _table_options = []
     else:
         _table_options = (
@@ -775,6 +929,7 @@ def render_search_page(query_groups: tuple) -> None:
         for k in [k for k in st.session_state if str(k).startswith("dd_comment_open_")]:
             del st.session_state[k]
         st.session_state.pop("_dd_sticky_nav", None)
+        st.query_params.pop("table", None)
     st.session_state["_dd_current_search_query"] = search_query
 
     # Group-filter browse: show all authorized tables when filter is active
@@ -784,36 +939,40 @@ def render_search_page(query_groups: tuple) -> None:
             _gr["match_type"] = "Table"
         if "name" not in _gr.columns:
             _gr["name"] = _gr["table_name"]
-        if "description"  not in _gr.columns:
+        if "description" not in _gr.columns:
             _desc_col = next((c for c in ("table_description", "comment") if c in _gr.columns), None)
             _gr["description"] = _gr[_desc_col] if _desc_col else ""
-        _results_to_show = _gr
-        if len(_gr) > 50:
-            st.info(t("search.showing_first_50", count=len(_gr)))
-            _results_to_show = _gr.head(50)
 
+        _results_to_show, _total_gr = _apply_facets_and_paginate(
+            _gr, "group_browse", f"group:{active_group}"
+        )
         st.markdown(
             f'<p style="font-family:var(--font-sans);font-size:13px;color:var(--ink-60);margin-bottom:12px">'
-            f'{t("search.results_count", count=len(_gr))}</p>',
+            f'{t("search.results_count", count=_total_gr)}</p>',
             unsafe_allow_html=True,
         )
-        # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration over pre-computed list of dicts
-        for _i, _row in enumerate(_results_to_show.to_dict('records')):
-            _fn = str(_row.get("full_name", ""))
-            if not _fn or _fn == "nan" or _fn == "None":
-                continue
-            _gc, _gb = st.columns([5, 1], gap="small", vertical_alignment="top")
-            with _gc:
-                _render_result_card(_fn, str(_row.get("name") or _row.get("table_name", "")), str(_row.get("description") or ""), "Table", str(_row.get("dq_score") or ""))
-            with _gb:
-                if st.button(t('search.view_details_btn'), key=f"gview_{_fn}_{_i}", help=t("search.view_details_help"), use_container_width=True):
-                    if _fn in _auth_full_names:
-                        st.session_state["dd_search_override"] = str(_row.get("name") or _row.get("table_name", ""))
-                        st.session_state["dd_nav_select"] = _fn
-                        st.rerun()
-                    else:
-                        st.error(t("detail.unauthorized"))
-            st.markdown('<div style="margin-bottom:8px;"></div>', unsafe_allow_html=True)
+        if _total_gr == 0:
+            _render_empty_state("--", t("search.no_filtered_results"))
+        else:
+            # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration over pre-computed list of dicts
+            for _i, _row in enumerate(_results_to_show.to_dict('records')):
+                _fn = str(_row.get("full_name", ""))
+                if not _fn or _fn == "nan" or _fn == "None":
+                    continue
+                _gc, _gb = st.columns([5, 1], gap="small", vertical_alignment="top")
+                with _gc:
+                    _render_result_card(_fn, str(_row.get("name") or _row.get("table_name", "")), str(_row.get("description") or ""), "Table", str(_row.get("dq_score") or ""))
+                with _gb:
+                    if st.button(t('search.view_details_btn'), key=f"gview_{_fn}_{_i}", help=t("search.view_details_help"), use_container_width=True):
+                        if _fn in _auth_full_names:
+                            st.session_state["dd_search_override"] = str(_row.get("name") or _row.get("table_name", ""))
+                            st.session_state["dd_nav_select"] = _fn
+                            st.query_params["tab"] = "search"
+                            st.query_params["table"] = _fn
+                            st.rerun()
+                        else:
+                            st.error(t("detail.unauthorized"))
+                st.markdown('<div style="margin-bottom:8px;"></div>', unsafe_allow_html=True)
 
     if search_query:
         try:
@@ -838,40 +997,47 @@ def render_search_page(query_groups: tuple) -> None:
                 if _selected_row is None:
                     def _s(v):
                         return "" if _pd.isna(v) else str(v)
-                    _results_to_show = results
-                    if len(results) > 50:
-                        st.info(t("search.showing_first_50", count=len(results)))
-                        _results_to_show = results.head(50)
 
+                    _results_to_show, _total_sr = _apply_facets_and_paginate(
+                        results, "search_res", f"search:{search_query}"
+                    )
                     st.markdown(
                         f'<p style="font-family:var(--font-sans);font-size:13px;color:var(--ink-60);margin-bottom:12px">'
-                        f'{t("search.results_count", count=len(results))}</p>',
+                        f'{t("search.results_count", count=_total_sr)}</p>',
                         unsafe_allow_html=True,
                     )
-                    # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration over pre-computed list of dicts
-                    for _sr_i, _sr in enumerate(_results_to_show.to_dict('records')):
-                        _fn = _s(_sr.get("full_name"))
-                        if not _fn or _fn == "nan" or _fn == "None":
-                            continue
-                        _card_col, _btn_col = st.columns([5, 1], gap="small", vertical_alignment="top")
-                        with _card_col:
-                            _render_result_card(_fn, _s(_sr.get("name")), _s(_sr.get("description")), _s(_sr.get("match_type")), _s(_sr.get("dq_score", "")))
-                        with _btn_col:
-                            if st.button(t('search.view_details_btn'), key=f"view_{_fn}_{_sr_i}", help=t("search.view_details_help"), use_container_width=True):
-                                if _fn in _auth_full_names:
-                                    st.session_state["_dd_sticky_nav"] = _fn
-                                    st.rerun()
-                                else:
-                                    st.error(t("detail.unauthorized"))
-                        st.markdown('<div style="margin-bottom:8px;"></div>', unsafe_allow_html=True)
+                    if _total_sr == 0:
+                        _render_empty_state("--", t("search.no_filtered_results"))
+                    else:
+                        # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration over pre-computed list of dicts
+                        for _sr_i, _sr in enumerate(_results_to_show.to_dict('records')):
+                            _fn = _s(_sr.get("full_name"))
+                            if not _fn or _fn == "nan" or _fn == "None":
+                                continue
+                            _card_col, _btn_col = st.columns([5, 1], gap="small", vertical_alignment="top")
+                            with _card_col:
+                                _render_result_card(_fn, _s(_sr.get("name")), _s(_sr.get("description")), _s(_sr.get("match_type")), _s(_sr.get("dq_score", "")))
+                            with _btn_col:
+                                if st.button(t('search.view_details_btn'), key=f"view_{_fn}_{_sr_i}", help=t("search.view_details_help"), use_container_width=True):
+                                    if _fn in _auth_full_names:
+                                        st.session_state["_dd_sticky_nav"] = _fn
+                                        st.query_params["tab"] = "search"
+                                        st.query_params["table"] = _fn
+                                        st.rerun()
+                                    else:
+                                        st.error(t("detail.unauthorized"))
+                            st.markdown('<div style="margin-bottom:8px;"></div>', unsafe_allow_html=True)
 
                 if _selected_row is not None and _selected_fn is not None:
+                    st.query_params["tab"] = "search"
+                    st.query_params["table"] = _selected_fn
                     if st.button(t('search.back_to_results_btn'), key="search_back", help=t("search.back_to_results_help")):
                         st.session_state.pop("_dd_sticky_nav", None)
+                        st.query_params.pop("table", None)
                         st.rerun()
                     _render_detail_panel(_selected_row, _selected_fn, query_groups)
             else:
-                _render_empty_state("🔍", t("search.no_results", query=search_query))
+                _render_empty_state("--", t("search.no_results", query=search_query))
 
         except Exception as e:
             logging.error("Error displaying search results: %s", e, exc_info=True)

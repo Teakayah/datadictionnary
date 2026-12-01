@@ -38,6 +38,30 @@ spec:
             - allkeys-lru
             - --save
             - ""
+            {{- if and .Values.redis.auth .Values.redis.auth.enabled }}
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            {{- end }}
+            {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
+            - --port
+            - "0"
+            - --tls-port
+            - {{ .Values.redis.port | quote }}
+            - --tls-cert-file
+            - {{ printf "/etc/redis/tls/%s" (.Values.redis.tls.certFilename | default "tls.crt") | quote }}
+            - --tls-key-file
+            - {{ printf "/etc/redis/tls/%s" (.Values.redis.tls.keyFilename | default "tls.key") | quote }}
+            - --tls-ca-cert-file
+            - {{ printf "/etc/redis/tls/%s" (.Values.redis.tls.caFilename | default "ca.crt") | quote }}
+            {{- end }}
+          {{- if and .Values.redis.auth .Values.redis.auth.enabled }}
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "data-dictionary.secretName" . }}
+                  key: {{ .Values.redis.auth.passwordSecretKey | default "REDIS_PASSWORD" }}
+          {{- end }}
           ports:
             - name: redis
               containerPort: {{ .Values.redis.port }}
@@ -51,6 +75,11 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            {{- if and .Values.redis.tls .Values.redis.tls.enabled .Values.redis.tls.existingSecret }}
+            - name: redis-tls
+              mountPath: /etc/redis/tls
+              readOnly: true
+            {{- end }}
           livenessProbe:
             tcpSocket:
               port: redis
@@ -59,7 +88,12 @@ spec:
             timeoutSeconds: 5
           readinessProbe:
             exec:
-              command: ["sh", "-c", "redis-cli ping | grep PONG && echo ready"]
+              {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
+              {{- $caFile := .Values.redis.tls.caFilename | default "ca.crt" }}
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --tls --cacert /etc/redis/tls/{{ $caFile }} -p {{ .Values.redis.port }} ping | grep PONG && echo ready"]
+              {{- else }}
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep PONG && echo ready"]
+              {{- end }}
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3
@@ -73,4 +107,9 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if and .Values.redis.tls .Values.redis.tls.enabled .Values.redis.tls.existingSecret }}
+        - name: redis-tls
+          secret:
+            secretName: {{ .Values.redis.tls.existingSecret }}
+        {{- end }}
 {{- end }}

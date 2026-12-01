@@ -9,10 +9,11 @@ import re
 import streamlit as st
 import streamlit.components.v1 as components
 
-from src.db.queries import get_authorized_table_names
-from src.demo.data import _DEMO_GLOSSARY
+from src.db.queries import get_authorized_table_names, get_glossary_terms
 from src.i18n import t
 from src.personalization import _pref_upsert, _pref_delete
+from src.ui.cards._shared import _render_empty_state
+from src.ui.css import get_active_brand_profile, get_theme_mode
 from src.ui.lineage import _load_vis_network_js
 
 
@@ -56,6 +57,7 @@ def _render_term_details(term_row, _authorized_fns: set) -> None:
         with _c_tbl:
             if st.button(t("discovery.explore_button", name=table_fn.split('.')[-1]), key=f"gloss_link_{table_fn}", help=t("search.view_details_help"), use_container_width=True, type="secondary"):
                 st.query_params["tab"] = "search"
+                st.query_params["table"] = table_fn
                 st.session_state["dd_search_override"] = table_fn.split(".")[-1]
                 st.session_state["dd_nav_select"] = table_fn
                 st.rerun()
@@ -105,9 +107,19 @@ def _render_concept_map(selected_term: str, term_row) -> None:
     nodes_js = json.dumps(graph_nodes).replace("</", "<\\/")
     edges_js = json.dumps(graph_links).replace("</", "<\\/")
     vis_js = re.sub(r"</script", r"<\\/script", _load_vis_network_js(), flags=re.IGNORECASE)
+    profile = get_active_brand_profile()
+    mode = get_theme_mode(profile)
+    tokens = profile.get("dark_tokens" if mode == "dark" else "light_tokens", {})
+    paper_deep = tokens.get("paper_deep", "#F2EDE1")
+    paper = tokens.get("paper", "#FAF7F0")
+    ink = tokens.get("ink", "#14110C")
+    ink_20 = tokens.get("ink_20", "#C9C2B4")
+    accent = tokens.get("accent", "#B8362A")
+    accent_ink = tokens.get("accent_ink", "#8C271E")
+
     graph_html = (
-        f'<div id="mynetwork_glossary" style="width: 100%; height: 300px; background: #F2EDE1; '
-        f'border-radius: 4px; border: 1px solid #C9C2B4; overflow: hidden; margin-top: 16px;"></div>'
+        f'<div id="mynetwork_glossary" style="width: 100%; height: 300px; background: {paper_deep}; '
+        f'border-radius: 4px; border: 1px solid {ink_20}; overflow: hidden; margin-top: 16px;"></div>'
         f'<script type="text/javascript">{vis_js}</script>'
         f'<script type="text/javascript">'
         f'var nodes = new vis.DataSet({nodes_js}); '
@@ -116,15 +128,15 @@ def _render_concept_map(selected_term: str, term_row) -> None:
         f'var data = {{ nodes: nodes, edges: edges }}; '
         f'var options = {{ '
         f'  nodes: {{ shape: "box", margin: 10, font: {{ size: 14, face: "sans-serif" }}, borderWidth: 1, shadow: true, widthConstraint: {{ maximum: 160 }} }}, '
-        f'  edges: {{ arrows: "to", color: "#C9C2B4", smooth: {{ type: "cubicBezier", forceDirection: "horizontal" }} }}, '
+        f'  edges: {{ arrows: "to", color: "{ink_20}", smooth: {{ type: "cubicBezier", forceDirection: "horizontal" }} }}, '
         f'  physics: {{ solver: "repulsion", repulsion: {{ nodeDistance: 160, centralGravity: 0.2, springLength: 120, springConstant: 0.05, damping: 0.09 }}, stabilization: {{ iterations: 50 }} }}, '
         f'  interaction: {{ hover: false, dragNodes: true, dragView: true, zoomView: true }} '
         f'}}; '
         f'var updatedNodes = []; '
         f'nodes.forEach(function(node) {{ '
-        f'var bg = node.current ? "#B8362A" : "#FAF7F0"; '
-        f'var border = node.current ? "#8C271E" : "#C9C2B4"; '
-        f'var text = node.current ? "#FAF7F0" : "#14110C"; '
+        f'var bg = node.current ? "{accent}" : "{paper}"; '
+        f'var border = node.current ? "{accent_ink}" : "{ink_20}"; '
+        f'var text = node.current ? "{paper}" : "{ink}"; '
         f'updatedNodes.push({{ id: node.id, color: {{ background: bg, border: border, highlight: {{ background: bg, border: border }} }}, font: {{ color: text }} }}); '
         f'}}); '
         f'nodes.update(updatedNodes); '
@@ -140,8 +152,17 @@ def render_glossary(query_groups) -> None:
 
     _render_hero_and_help()
 
+    glossary_df = get_glossary_terms()
+    if glossary_df is None or glossary_df.empty or "term" not in glossary_df.columns:
+        _render_empty_state("--", t("glossary.no_terms"))
+        return
+
     # Term Selection (Autocomplete)
-    all_terms = _DEMO_GLOSSARY["term"].to_numpy().tolist()
+    all_terms = glossary_df["term"].dropna().astype(str).to_numpy().tolist()
+    if not all_terms:
+        _render_empty_state("--", t("glossary.no_terms"))
+        return
+
     selected_term = st.selectbox(
         t("glossary.search_placeholder"),
         options=all_terms,
@@ -155,7 +176,11 @@ def render_glossary(query_groups) -> None:
     if selected_term:
         with st.spinner(t("common.loading")):
             # ⚡ Bolt: Use .to_numpy() to skip index alignment overhead
-            term_row = _DEMO_GLOSSARY[_DEMO_GLOSSARY["term"].to_numpy() == selected_term].iloc[0]
+            matched = glossary_df[glossary_df["term"].to_numpy() == selected_term]
+            if matched.empty:
+                _render_empty_state("--", t("glossary.no_terms"))
+                return
+            term_row = matched.iloc[0]
 
             col_main, col_side = st.columns([7, 5], gap="large")
 

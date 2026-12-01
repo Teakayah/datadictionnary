@@ -72,8 +72,9 @@ async def search_tables(query: str) -> str:
         (Table|Column|Glossary), description, catalog, schema, and dq_score.
     """
     user = _require_user()
-    groups = tuple(user.groups)
-    ck = redis_cache.cache_key("mcp_search", query, groups)
+    groups = redis_cache.normalize_groups(user.groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("mcp_search", epoch, query, groups)
     if (cached := await redis_cache.get(ck)) is not None:
         return json.dumps(cached)
 
@@ -96,8 +97,9 @@ async def get_table_details(table_full_name: str) -> str:
         description). Returns {"error": "..."} if not found or access is denied.
     """
     user = _require_user()
-    groups = tuple(user.groups)
-    ck = redis_cache.cache_key("mcp_table_detail", table_full_name, groups)
+    groups = redis_cache.normalize_groups(user.groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("mcp_table_detail", epoch, table_full_name, groups)
     if (cached := await redis_cache.get(ck)) is not None:
         return json.dumps(cached)
 
@@ -131,8 +133,9 @@ async def list_tables(
         schema_name, table_name, table_description, table_type, dq_score.
     """
     user = _require_user()
-    groups = tuple(user.groups)
-    ck = redis_cache.cache_key("mcp_list_tables", groups, catalog, schema)
+    groups = redis_cache.normalize_groups(user.groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("mcp_list_tables", epoch, groups, catalog, schema)
     if (cached := await redis_cache.get(ck)) is not None:
         return json.dumps(cached)
 
@@ -168,9 +171,10 @@ async def get_lineage(table_full_name: str, depth: int = 1) -> str:
         entity_full_name, entity_type, and depth.
     """
     user = _require_user()
-    groups = tuple(user.groups)
+    groups = redis_cache.normalize_groups(user.groups)
     depth = max(1, min(depth, 5))
-    ck = redis_cache.cache_key("mcp_lineage", table_full_name, depth, groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("mcp_lineage", epoch, table_full_name, depth, groups)
     if (cached := await redis_cache.get(ck)) is not None:
         return json.dumps(cached)
 

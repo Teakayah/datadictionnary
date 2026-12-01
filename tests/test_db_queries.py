@@ -195,22 +195,42 @@ def test_search_keywords_glossary_unauthorized_table():
 
 
 def test_search_keywords_glossary_authorized_table_populates_name_and_description():
-    with patch("src.db.queries._base_run_query") as mock_run:
-        mock_run.return_value = pd.DataFrame(columns=["full_name", "name", "match_type", "description", "table_description", "catalog_name", "schema_name", "table_name"])
+    empty_kw = pd.DataFrame(columns=["full_name", "name", "match_type", "description", "table_description", "catalog_name", "schema_name", "table_name"])
+    glossary_df = pd.DataFrame({
+        "term": ["Churn Rate"],
+        "definition": ["Percentage of customers lost over a period"],
+        "calculation": ["(lost / total) * 100"],
+        "domain": ["Finance"],
+        "steward": ["steward@example.com"],
+        "related_tables": [["cat.schema.tab"]],
+    })
+    with patch("src.db.queries._base_run_query", side_effect=[empty_kw, glossary_df]) as mock_run:
+        with patch("src.db.queries.get_authorized_table_names", return_value={"cat.schema.tab"}):
+            with patch("src.db.queries.is_demo_mode", return_value=False):
+                res = _search_keywords("churn", ("group1",))
+                assert res is not None and not res.empty
+                row = res.iloc[0]
+                assert row["match_type"] == "Glossary"
+                assert row["name"] == "Churn Rate"
+                assert row["description"] == "Percentage of customers lost over a period"
+                assert "glossary_terms" in mock_run.call_args_list[1][0][0]
 
-        with patch("src.db.queries._DEMO_GLOSSARY", pd.DataFrame({
-            "term": ["Churn Rate"],
-            "definition": ["Percentage of customers lost over a period"],
-            "related_tables": [["cat.schema.tab"]]
-        })):
-            with patch("src.db.queries.get_authorized_table_names", return_value={"cat.schema.tab"}):
-                with patch("src.db.queries.is_demo_mode", return_value=False):
-                    res = _search_keywords("churn", ("group1",))
-                    assert res is not None and not res.empty
-                    row = res.iloc[0]
-                    assert row["match_type"] == "Glossary"
-                    assert row["name"] == "Churn Rate"
-                    assert row["description"] == "Percentage of customers lost over a period"
+
+def test_get_glossary_terms_demo_mode_fallback():
+    from src.db.queries import get_glossary_terms
+    demo_df = pd.DataFrame({
+        "term": ["Demo Term"],
+        "definition": ["Demo def"],
+        "calculation": ["x + y"],
+        "domain": ["Finance"],
+        "steward": ["a@b.com"],
+        "related_tables": [["cat.schema.tab"]],
+    })
+    with patch("src.db.queries.is_demo_mode", return_value=True), \
+         patch("src.db.queries._DEMO_GLOSSARY", demo_df):
+        res = get_glossary_terms()
+        assert len(res) == 1
+        assert res.iloc[0]["term"] == "Demo Term"
 
 @patch("src.db.queries.get_authorized_tables")
 def test_get_authorized_table_names(mock_get_authorized_tables):

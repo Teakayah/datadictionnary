@@ -61,7 +61,7 @@ def test_catalog_requires_catalog_schema_and_table_grants(monkeypatch):
         finance = AppTest.from_function(_render_catalog_wrapper, args=(("main_users", "finance_group"),)).run()
         assert not finance.exception and not finance.error
         assert [button.key for button in finance.button] == ["tree_main.finance.ledger"]
-        assert [expander.label for expander in finance.expander if expander.label.startswith("📁")] == ["📁 main"]
+        assert [expander.label for expander in finance.expander if expander.label == "main"] == ["main"]
 
         hr = AppTest.from_function(_render_catalog_wrapper, args=(("main_users", "hr_group"),)).run()
         assert not hr.exception and not hr.error
@@ -107,14 +107,14 @@ def test_catalog_browser_normal(mock_get_tables):
     assert not at.exception
     # Check expanders for catalogs
     expander_labels = [e.label for e in at.expander]
-    assert "📁 main" in expander_labels
-    assert "📁 analytics" in expander_labels
+    assert "main" in expander_labels
+    assert "analytics" in expander_labels
 
     # Check buttons for tables
     button_labels = [b.label for b in at.button]
-    assert "📄 users" in button_labels
-    assert "📄 settings" in button_labels
-    assert "📄 events" in button_labels
+    assert "users" in button_labels
+    assert "settings" in button_labels
+    assert "events" in button_labels
 
 @patch("src.pages.catalog.get_catalog_browser_tables")
 def test_catalog_browser_empty(mock_get_tables):
@@ -199,7 +199,7 @@ def test_catalog_browser_button_click(mock_get_tables):
 
     # Ensure button exists
     assert len(at.button) == 1
-    assert at.button[0].label == "📄 users"
+    assert at.button[0].label == "users"
 
     # Act: Click the button
     at.button[0].click().run()

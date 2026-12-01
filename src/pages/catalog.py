@@ -33,7 +33,7 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
     try:
         all_data = get_catalog_browser_tables(groups)
         if all_data is None or all_data.empty or 'catalog_name' not in all_data.columns:
-            _render_empty_state("📁", t("catalog.no_catalogs"))
+            _render_empty_state("--", t("catalog.no_catalogs"))
             return
 
         catalogs = sorted(all_data['catalog_name'].unique())
@@ -56,11 +56,11 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
 
         # Simple Tree Implementation using Streamlit expanders
         for cat in catalogs:
-            with st.expander(f"📁 {cat}", expanded=False):
+            with st.expander(f"{cat}", expanded=False):
                 schemas = sorted(_schemas_by_cat.get(cat, set()))
 
                 for sch in schemas:
-                    st.html(f'<div style="margin-left: 20px; font-weight: 500; color: var(--ink-60); margin-top: 10px; margin-bottom: 5px;">📂 {_html.escape(str(sch))}</div>')
+                    st.html(f'<div style="margin-left: 20px; font-weight: 500; color: var(--ink-60); margin-top: 10px; margin-bottom: 5px;">/ {_html.escape(str(sch))}</div>')
                     all_tables_in_sch = sorted(_grouped_tables.get((cat, sch), []))
 
                     # ⚡ Bolt: Apply hard cap to prevent main-thread blocking on large schemas
@@ -80,8 +80,9 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
                                 f'<span style="font-family:var(--font-mono);font-size:12px;color:var(--ink-60);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{_html.escape(tbl)}</span>'
                                 f'</div>'
                             )
-                            if st.button(f"📄 {tbl}", key=f"tree_{full_n}", help=t("catalog.tree_help"), use_container_width=True):
+                            if st.button(f"{tbl}", key=f"tree_{full_n}", help=t("catalog.tree_help"), use_container_width=True):
                                 st.query_params["tab"] = "search"
+                                st.query_params["table"] = full_n
                                 st.session_state.pop("group_filter", None)
                                 st.session_state["dd_search_override"] = tbl
                                 st.session_state["dd_nav_select"] = full_n

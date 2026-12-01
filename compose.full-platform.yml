@@ -1,0 +1,234 @@
+name: full-data-platform
+
+x-dictionary-common-env: &dictionary-common-env
+  ENVIRONMENT: development
+  ENABLE_MOCK_AUTH: "true"
+  DEMO_DATA: "false"
+  DUCKDB_PATH: /catalog/joint-catalog.duckdb
+  TENANT_ID: demo-tenant
+  CLIENT_ID: demo-client
+
+x-table-data-api-env: &table-data-api-env
+  ENVIRONMENT: development
+  ENABLE_MOCK_AUTH: "true"
+  WAREHOUSE_BACKEND: synthetic
+  STATE_DB_PATH: /app/data/table_data_api.db
+  EXPORT_DIR: /app/data/exports
+  EXPORT_ARTIFACT_TTL_SECONDS: "900"
+  CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
+
+services:
+  dd-seed:
+    image: joint-demo-dictionary:local
+    pull_policy: build
+    build:
+      context: .
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s "$${DUCKDB_PATH}" ]; then
+          python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$${DUCKDB_PATH}"
+        fi
+        if [ ! -s /demo-handoff/key ]; then
+          umask 077
+          python -c 'from pathlib import Path; import secrets; p = Path("/demo-handoff/key.tmp"); p.write_text(secrets.token_urlsafe(48)); p.replace("/demo-handoff/key")'
+        fi
+    environment:
+      <<: *dictionary-common-env
+      DUCKDB_PATH: /data/joint-catalog.duckdb
+    healthcheck:
+      disable: true
+    volumes:
+      - catalog:/data
+      - demo-handoff:/demo-handoff
+
+  dd-redis:
+    image: redis:7.2.4-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - dev-only-redis-password
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "dev-only-redis-password", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  dd-api:
+    image: joint-demo-dictionary:local
+    pull_policy: never
+    command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      <<: *dictionary-common-env
+      DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
+      REDIS_URL: redis://:dev-only-redis-password@dd-redis:6379
+      ADMIN_GROUPS: mock_admin_group,admin_group
+    volumes:
+      - catalog:/catalog:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 8
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
+      dd-redis:
+        condition: service_healthy
+
+  dd-portal:
+    image: joint-demo-portal:local
+    pull_policy: build
+    build:
+      context: ${PORTAL_SOURCE:-../dataportal}
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      DEMO_DATA: "true"
+      DD_API_URL: http://dd-api:8080
+      DD_APP_URL: http://localhost:8501
+      DD_DEMO_PERSONAS_PATH: /app/demo/personas.json
+      DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
+      USER_DATA_PATH: /data/portal.duckdb
+      ALLOWED_ORIGINS: http://localhost:8000,http://127.0.0.1:8000,http://localhost:8010
+    volumes:
+      - portal-state:/data
+      - demo-handoff:/demo-handoff:ro
+      - type: bind
+        source: ./src/demo/personas.json
+        target: /app/demo/personas.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 10
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
+      dd-api:
+        condition: service_healthy
+
+  dd-app:
+    image: joint-demo-dictionary:local
+    pull_policy: never
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      <<: *dictionary-common-env
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
+      PORTAL_BASE_URL: http://dd-portal:8000
+      TABLE_DATA_API_URL: http://table-data-api:8000
+      ENABLE_LIVE_DATA_PREVIEW: "false"
+      AIRGAPPED_MODE: "false"
+      DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
+      DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL: http://localhost:8000
+      DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
+      ADMIN_GROUPS: mock_admin_group,admin_group
+      EDITOR_GROUPS: mock_admin_group,admin_group,finance_group,research_group,hr_group,it_group
+    volumes:
+      - catalog:/catalog:ro
+      - dictionary-state:/data
+      - demo-handoff:/demo-handoff:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8501/_stcore/health"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 8
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
+      dd-portal:
+        condition: service_healthy
+
+  table-data-api:
+    image: table-data-api:local
+    pull_policy: build
+    build:
+      context: ${TABLE_DATA_API_SOURCE:-../table-data-api}
+    ports:
+      - "127.0.0.1:8090:8000"
+    environment:
+      <<: *table-data-api-env
+      ALLOWED_ORIGINS: http://localhost:8090,http://localhost:8010
+    volumes:
+      - table-api-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 8
+
+  table-data-worker:
+    image: table-data-api:local
+    pull_policy: never
+    command: ["python", "-m", "src.worker", "--poll-interval", "1.0"]
+    environment:
+      <<: *table-data-api-env
+    volumes:
+      - table-api-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from src.store import StateStore; assert StateStore('/app/data/table_data_api.db', seed_defaults=False).ping()"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 6
+    depends_on:
+      table-data-api:
+        condition: service_healthy
+
+  admin-console:
+    image: admin-console:local
+    pull_policy: build
+    build:
+      context: ${ADMIN_CONSOLE_SOURCE:-../admin-console}
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      PORT: "8010"
+      STATE_SIGNING_KEY: dev-only-ephemeral-signing-key-change-in-production
+      ALLOWED_ORIGINS: http://localhost:8010,http://127.0.0.1:8010
+      ENVIRONMENTS_CONFIG: /etc/admin-console/environments.yaml
+      STATE_DB_PATH: /data/admin_console.sqlite
+    volumes:
+      - admin-console-data:/data
+      - type: bind
+        source: ./compose.environments.yaml
+        target: /etc/admin-console/environments.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 8
+    depends_on:
+      dd-portal:
+        condition: service_healthy
+      dd-api:
+        condition: service_healthy
+      table-data-api:
+        condition: service_healthy
+
+volumes:
+  catalog:
+  demo-handoff:
+  dictionary-state:
+  portal-state:
+  table-api-data:
+  admin-console-data:

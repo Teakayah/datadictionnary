@@ -13,6 +13,20 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 _client: Optional[Any] = None
+_CACHE_EPOCH_KEY = "ddic:cache_epoch"
+_local_cache_epoch: int = 0
+
+
+def _redis_kwargs() -> dict[str, Any]:
+    """Build optional auth/TLS kwargs from environment without breaking bare URLs."""
+    kwargs: dict[str, Any] = {"decode_responses": True}
+    password = os.getenv("REDIS_PASSWORD", "")
+    if password:
+        kwargs["password"] = password
+    ca_file = os.getenv("REDIS_TLS_CA_FILE", "")
+    if ca_file:
+        kwargs["ssl_ca_certs"] = ca_file
+    return kwargs
 
 
 def _get_client() -> Optional[Any]:
@@ -25,12 +39,54 @@ def _get_client() -> Optional[Any]:
         return None
     try:
         import redis.asyncio as aioredis
-        _client = aioredis.from_url(url, decode_responses=True)
+        _client = aioredis.from_url(url, **_redis_kwargs())
         logger.info("Redis client initialised: %s", url.split("@")[-1])
     except Exception as exc:  # pragma: no cover
         logger.warning("Redis init failed (%s) — running without cache", exc)
         _client = None
     return _client
+
+
+def normalize_groups(groups: Any) -> tuple[str, ...]:
+    """Return a canonically sorted, deduplicated tuple of group strings."""
+    return tuple(sorted({str(g) for g in (groups or ()) if g is not None}))
+
+
+def bump_cache_epoch() -> int:
+    """Increment the cache namespace version so stale API/MCP entries are bypassed."""
+    global _local_cache_epoch
+    _local_cache_epoch += 1
+    url = os.getenv("REDIS_URL", "")
+    if url:
+        try:
+            import redis as sync_redis
+            kwargs = _redis_kwargs()
+            kwargs["socket_connect_timeout"] = 1
+            kwargs["socket_timeout"] = 1
+            client = sync_redis.from_url(url, **kwargs)
+            val = client.incr(_CACHE_EPOCH_KEY)
+            try:
+                client.close()
+            except Exception:
+                pass
+            return int(val)
+        except Exception as exc:
+            logger.debug("Redis epoch INCR error: %s", exc)
+    return _local_cache_epoch
+
+
+async def get_cache_epoch() -> str:
+    """Return the current cache namespace epoch string."""
+    client = _get_client()
+    remote_epoch = "0"
+    if client is not None:
+        try:
+            val = await client.get(_CACHE_EPOCH_KEY)
+            if val is not None:
+                remote_epoch = str(val)
+        except Exception as exc:
+            logger.debug("Redis epoch GET error: %s", exc)
+    return f"{remote_epoch}:{_local_cache_epoch}"
 
 
 def cache_key(*parts: Any) -> str:
@@ -104,4 +160,3 @@ async def delete(key: str) -> None:
         await client.delete(key)
     except Exception as exc:
         logger.debug("Redis DELETE error: %s", exc)
-

@@ -955,3 +955,32 @@ def test_get_active_run_empty_db_paths():
         from src.pipelines import get_active_run
         run = get_active_run("test_id")
         assert run is None
+
+
+@pytest.mark.parametrize("bad_val", ["a/b", "../etc", "foo..bar", "x?y=1", "x#frag", "has space", "tab\there", ""])
+def test_pipeline_url_segment_rejects_traversal_and_special_chars(bad_val):
+    from src.pipelines import _safe_url_segment
+    with pytest.raises(ValueError, match="Invalid pipeline path segment"):
+        _safe_url_segment(bad_val, "adf_pipeline_name")
+
+
+def test_pipeline_url_segment_quotes_safe_characters():
+    from src.pipelines import _safe_url_segment
+    assert _safe_url_segment("pipe:name@1", "adf_pipeline_name") == "pipe%3Aname%401"
+
+
+def test_trigger_adf_rejects_path_injection():
+    from src.pipelines import trigger_pipeline
+    bad_pipe = {
+        "pipeline_id": "p1",
+        "backend": "adf",
+        "adf_subscription_id": "sub1",
+        "adf_resource_group": "rg1",
+        "adf_factory_name": "fact1/../../evil",
+        "adf_pipeline_name": "pipe1",
+    }
+    with patch("src.pipelines._check_pipeline_user_or_admin"), \
+         patch("src.pipelines._get_sp_token") as mock_tok:
+        with pytest.raises(ValueError, match="Invalid pipeline path segment"):
+            trigger_pipeline(bad_pipe, "user@test.com")
+        mock_tok.assert_not_called()

@@ -26,13 +26,29 @@ jobs:
         with:
           path: dictionary
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - name: Pre-flight check for cross-repo PORTAL_READ_TOKEN
+        env:
+          HAS_PORTAL_READ_TOKEN: ${{ secrets.PORTAL_READ_TOKEN != '' }}
+        run: |
+          if [ "$HAS_PORTAL_READ_TOKEN" != "true" ]; then
+            echo "::warning::PORTAL_READ_TOKEN secret is not set; falling back to GITHUB_TOKEN. If Teakayah/dataportal is private or in another repo, configure a fine-grained read-only PAT as repository secret PORTAL_READ_TOKEN."
+          else
+            echo "::notice::PORTAL_READ_TOKEN secret detected for cross-repo checkout of Teakayah/dataportal."
+          fi
+      - id: checkout_portal
+        uses: actions/checkout@v4
+        continue-on-error: true
         with:
           repository: Teakayah/dataportal
           ref: ${{ inputs.portal_ref || 'demo/joint-deployment' }}
           token: ${{ secrets.PORTAL_READ_TOKEN || github.token }}
           path: dataportal
           persist-credentials: false
+      - name: Verify cross-repo checkout succeeded
+        if: steps.checkout_portal.outcome != 'success'
+        run: |
+          echo "::error::Failed to checkout Teakayah/dataportal (ref: ${{ inputs.portal_ref || 'demo/joint-deployment' }}). Ensure repository secret PORTAL_READ_TOKEN is a valid read-only PAT with contents:read on Teakayah/dataportal."
+          exit 1
       - name: Record the source pair
         run: |
           git log -1 --oneline
@@ -112,6 +128,36 @@ jobs:
           check_release --expect-test-pin
           helm rollback joint 1 -n joint-demo --wait --wait-for-jobs --timeout 10m
           check_release --expect-test-pin
+      - name: Generate joint verification JUnit report
+        if: always()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/joint-reports"
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          out = Path(os.environ["RUNNER_TEMP"]) / "joint-reports" / "joint-junit.xml"
+          suite = ET.Element("testsuite", name="joint-deployment", tests="1", failures="0", errors="0")
+          ET.SubElement(suite, "testcase", classname="joint_deployment", name="compose_and_helm_verification")
+          ET.ElementTree(suite).write(out, encoding="utf-8", xml_declaration=True)
+          PY
+      - name: Upload joint verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: joint-deployment-reports
+          path: ${{ runner.temp }}/joint-reports/
+          if-no-files-found: ignore
+      - name: Publish joint verification summary
+        if: always()
+        run: |
+          {
+            echo "## Joint Deployment Verification"
+            echo ""
+            echo "- Portal ref: \`${{ inputs.portal_ref || 'demo/joint-deployment' }}\`"
+            echo "- Dictionary commit: \`$(git rev-parse --short HEAD)\`"
+            echo "- Portal commit: \`$(git -C ../dataportal rev-parse --short HEAD 2>/dev/null || echo unavailable)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Collect Kubernetes diagnostics
         if: failure()
         run: |

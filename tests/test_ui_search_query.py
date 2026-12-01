@@ -89,9 +89,12 @@ def test_search_group_filter_more_than_50():
 
         assert not at.exception
 
-        # Should show info about 50 limit
-        assert len(at.info) > 0
-        assert any(i.value == "search.showing_first_50" for i in at.info)
+        # Paginated (default 25 per page) with Prev/Next controls and page indicator
+        view_btns = [b for b in at.button if b.key and b.key.startswith("gview_")]
+        assert len(view_btns) == 25
+        assert any(c.value == "search.page_indicator" for c in at.caption)
+        at.button(key="group_browse_next_page").click().run()
+        assert at.session_state["group_browse_page"] == 2
 
 def test_search_query_more_than_50():
     def render_search():
@@ -125,9 +128,12 @@ def test_search_query_more_than_50():
 
         assert not at.exception
 
-        # Should show info about 50 limit
-        assert len(at.info) > 0
-        assert any(i.value == "search.showing_first_50" for i in at.info)
+        # Paginated (default 25 per page) with Prev/Next controls and page indicator
+        view_btns = [b for b in at.button if b.key and b.key.startswith("view_")]
+        assert len(view_btns) == 25
+        assert any(c.value == "search.page_indicator" for c in at.caption)
+        at.button(key="search_res_next_page").click().run()
+        assert at.session_state["search_res_page"] == 2
 
 def test_search_query_search_error():
     def render_search():

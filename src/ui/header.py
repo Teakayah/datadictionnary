@@ -6,7 +6,7 @@ application's global header and footer.
 Public API:
     LOGO_MARK_SVG  — inline SVG for the logo mark
     MS_LOGO_SVG    — inline SVG for the Microsoft sign-in button
-    render_header() — full navigation header with lang toggle
+    render_header() — full navigation header with lang & theme toggles
     render_footer() — standard application footer
 """
 from __future__ import annotations
@@ -16,11 +16,17 @@ import html as _html
 import json as _json
 import os
 
-
 import streamlit as st
 import streamlit.components.v1 as components
 
+from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.i18n import t, set_locale, get_current_locale
+from src.ui.css import (
+    VALID_THEME_MODES,
+    get_active_brand_profile,
+    get_theme_mode,
+    set_theme_mode,
+)
 
 # ── Logo & icon SVGs (inlined to avoid Streamlit static-file serving issues) ──
 
@@ -41,6 +47,26 @@ MS_LOGO_SVG = """<svg width="16" height="16" viewBox="0 0 23 23" fill="none">
 </svg>"""
 
 
+def _build_brand_logo_html(profile: dict, locale: str) -> str:
+    """Render company logo with localized alt text and graceful SVG fallback."""
+    logo_url = str(profile.get("logo_url") or "").strip()
+    if not logo_url:
+        return LOGO_MARK_SVG
+
+    alt_key = "logo_alt_fr" if locale == "fr" else "logo_alt_en"
+    alt_text = str(
+        profile.get(alt_key)
+        or profile.get("logo_alt_en")
+        or profile.get("company_name")
+        or t("common.app_title")
+    )
+    return (
+        f'<img src="{_html.escape(logo_url)}" alt="{_html.escape(alt_text)}" '
+        f'class="dd-brand-logo" style="height:30px;width:auto;max-width:120px;object-fit:contain;" />'
+        f'<span class="dd-brand-logo-fallback" style="display:none;align-items:center;">{LOGO_MARK_SVG}</span>'
+    )
+
+
 def _build_lang_toggle(locale: str) -> str:
     en_active = "dd-lang-active" if locale == "en" else ""
     fr_active = "dd-lang-active" if locale == "fr" else ""
@@ -48,9 +74,9 @@ def _build_lang_toggle(locale: str) -> str:
     aria_en = ' aria-current="true"' if locale == "en" else ""
     aria_fr = ' aria-current="true"' if locale == "fr" else ""
 
-    title_en = t("language.switch_to_en")
-    title_fr = t("language.switch_to_fr")
-    aria_lang = t("nav.aria_language_selector")
+    title_en = _html.escape(t("language.switch_to_en"))
+    title_fr = _html.escape(t("language.switch_to_fr"))
+    aria_lang = _html.escape(t("nav.aria_language_selector"))
 
     return (
         f'<span class="dd-nav-sep"></span>'
@@ -58,6 +84,28 @@ def _build_lang_toggle(locale: str) -> str:
         f'<a href="#" data-lang="en" class="dd-lang-opt {en_active}" title="{title_en}"{aria_en}>EN</a>'
         f'<span class="dd-lang-sep">/</span>'
         f'<a href="#" data-lang="fr" class="dd-lang-opt {fr_active}" title="{title_fr}"{aria_fr}>FR</a>'
+        f'</span>'
+    )
+
+
+def _build_theme_toggle(theme_mode: str) -> str:
+    aria_theme = _html.escape(t("nav.aria_theme_selector"))
+    parts = []
+    for idx, mode in enumerate(VALID_THEME_MODES):
+        active_cls = "dd-lang-active dd-theme-active" if theme_mode == mode else ""
+        aria_pressed = "true" if theme_mode == mode else "false"
+        label = _html.escape(t(f"theme.{mode}"))
+        title = _html.escape(t("theme.switch_to", mode=t(f"theme.{mode}")))
+        if idx > 0:
+            parts.append('<span class="dd-lang-sep">/</span>')
+        parts.append(
+            f'<a href="#" data-theme-mode="{mode}" class="dd-theme-opt {active_cls}" '
+            f'role="button" aria-pressed="{aria_pressed}" title="{title}">{label}</a>'
+        )
+    return (
+        f'<span class="dd-nav-sep"></span>'
+        f'<span class="dd-theme-toggle dd-lang-toggle" role="group" aria-label="{aria_theme}">'
+        f'{"".join(parts)}'
         f'</span>'
     )
 
@@ -80,10 +128,14 @@ def _render_proxy_buttons(tabs: list[str], show_sign_out: bool = False) -> None:
         for tab_id in tabs:
             if st.button(t(f"nav.{tab_id}"), key=f"nav_{tab_id}"):
                 st.query_params["tab"] = tab_id
+                if tab_id != "search":
+                    st.query_params.pop("table", None)
                 st.rerun()
-        # on_click fires before rerun so render_header() picks up the new locale.
+        # on_click fires before rerun so render_header() picks up the new locale/theme.
         st.button("LOCALE_EN", key="lang_btn_en", on_click=set_locale, args=("en",))
         st.button("LOCALE_FR", key="lang_btn_fr", on_click=set_locale, args=("fr",))
+        for mode in VALID_THEME_MODES:
+            st.button(f"THEME_{mode.upper()}", key=f"theme_btn_{mode}", on_click=set_theme_mode, args=(mode,))
         if show_sign_out:
             st.button("ACTION_SIGNOUT", key="nav_sign_out", on_click=_handle_sign_out)
 
@@ -97,18 +149,14 @@ def _inject_wiring_js(tabs: list[str]) -> None:
     <div style="display:none;">
     <script>
     (function() {{
-        const parentDoc = window.parent.document;
+        const parentWin = window.parent || window;
+        const parentDoc = parentWin.document;
         const NAV_LABELS = {nav_labels_js};
         const TAB_MAP = {tab_map_js};
         const iframeId = Math.random().toString(36);
 
         function wire() {{
-            const allBtns = Array.from(parentDoc.querySelectorAll('button'));
-
-            // 1. The proxy container is already hidden via CSS (visibility:hidden).
-            //    Nothing to do here — btn.click() works on visibility:hidden elements.
-
-            // 2. Wire Navigation
+            // 1. Wire Navigation
             parentDoc.querySelectorAll('a.dd-nav-tab[data-tab], a.dd-logo-link[data-tab]').forEach(link => {{
                 if (link._wired === iframeId) return;
                 link._wired = iframeId;
@@ -122,7 +170,7 @@ def _inject_wiring_js(tabs: list[str]) -> None:
                 }});
             }});
 
-            // 3. Wire Language
+            // 2. Wire Language
             parentDoc.querySelectorAll('a.dd-lang-opt[data-lang]').forEach(link => {{
                 if (link._wired === iframeId) return;
                 link._wired = iframeId;
@@ -131,6 +179,19 @@ def _inject_wiring_js(tabs: list[str]) -> None:
                     const lang = this.getAttribute('data-lang').toUpperCase();
                     const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
                     const btn = currentBtns.find(b => b.textContent.trim() === 'LOCALE_' + lang);
+                    if (btn) btn.click();
+                }});
+            }});
+
+            // 3. Wire Theme Mode
+            parentDoc.querySelectorAll('a.dd-theme-opt[data-theme-mode]').forEach(link => {{
+                if (link._wired === iframeId) return;
+                link._wired = iframeId;
+                link.addEventListener('click', function(e) {{
+                    e.preventDefault();
+                    const mode = this.getAttribute('data-theme-mode').toUpperCase();
+                    const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
+                    const btn = currentBtns.find(b => b.textContent.trim() === 'THEME_' + mode);
                     if (btn) btn.click();
                 }});
             }});
@@ -146,14 +207,38 @@ def _inject_wiring_js(tabs: list[str]) -> None:
                     if (btn) btn.click();
                 }});
             }});
+
+            // 5. Wire brand logo fallback on load error
+            parentDoc.querySelectorAll('img.dd-brand-logo').forEach(img => {{
+                if (img._ddLogoWired) return;
+                img._ddLogoWired = true;
+                const showFallback = () => {{
+                    img.style.display = 'none';
+                    const fb = img.nextElementSibling;
+                    if (fb && fb.classList && fb.classList.contains('dd-brand-logo-fallback')) {{
+                        fb.style.display = 'inline-flex';
+                    }}
+                }};
+                img.addEventListener('error', showFallback);
+                if (img.complete && img.naturalWidth === 0) {{
+                    showFallback();
+                }}
+            }});
         }}
 
         // Initial wire
         setTimeout(wire, 150);
 
-        // Continuous monitoring for Streamlit rerenders
-        const observer = new MutationObserver(() => {{ wire(); }});
-        observer.observe(parentDoc.body, {{childList: true, subtree: true}});
+        // Guard MutationObserver registration across Streamlit reruns
+        parentWin.__ddHeaderWire = wire;
+        if (!window.__ddHeaderObserver && !parentWin.__ddHeaderObserver) {{
+            const observer = new parentWin.MutationObserver(() => {{
+                if (parentWin.__ddHeaderWire) parentWin.__ddHeaderWire();
+            }});
+            observer.observe(parentDoc.body, {{childList: true, subtree: true}});
+            window.__ddHeaderObserver = observer;
+            parentWin.__ddHeaderObserver = observer;
+        }}
     }})();
     </script>
     </div>
@@ -166,9 +251,10 @@ def render_header(
     show_admin: bool = False,
     show_pipelines: bool = False
 ) -> None:
-    """Render the application header with navigation and locale toggle."""
+    """Render the application header with navigation, theme toggle, and locale toggle."""
     locale = get_current_locale()
-
+    profile = get_active_brand_profile()
+    theme_mode = get_theme_mode(profile)
 
     user_section = ""
     if user_name:
@@ -186,15 +272,19 @@ def render_header(
 
     admin_link = link(t("nav.admin"), "admin") if show_admin else ""
     pipelines_link = link(t("nav.pipelines"), "pipelines") if show_pipelines else ""
+    theme_toggle = _build_theme_toggle(theme_mode)
     lang_toggle = _build_lang_toggle(locale)
-    aria_nav = t("nav.aria_main_navigation")
+    aria_nav = _html.escape(t("nav.aria_main_navigation"))
     logo_aria = ' aria-current="page"' if active_tab == "search" else ""
+    logo_html = _build_brand_logo_html(profile, locale)
+    company_name = str(profile.get("company_name") or "").strip()
+    brand_title_attr = f' title="{_html.escape(company_name)}"' if company_name else ""
 
     st.html(f'''
-<div class="dd-header" lang="{locale}">
+<div class="dd-header" lang="{locale}" data-theme="{theme_mode}">
   <div class="dd-header-inner">
-    <a href="#" data-tab="search" class="dd-logo-link"{logo_aria}>
-      {LOGO_MARK_SVG}
+    <a href="#" data-tab="search" class="dd-logo-link"{logo_aria}{brand_title_attr}>
+      {logo_html}
       <span class="dd-logo-text">{t("common.app_title")}</span>
       <span class="dd-pill">{t("common.beta")}</span>
     </a>
@@ -206,6 +296,7 @@ def render_header(
       {link(t("nav.health"), "health")}
       {pipelines_link}
       {admin_link}
+      {theme_toggle}
       {lang_toggle}
       {user_section}
     </nav>
@@ -225,11 +316,12 @@ def render_header(
 
 def render_footer() -> None:
     """Render the standard application footer."""
+    cache_ns = _html.escape(f"{CATALOG_CACHE}.{SCHEMA_CACHE}")
     st.markdown(f"""
     <div class="dd-footer">
       <div class="dd-footer-inner">
         <span>{t('footer.built_with')}</span>
-        <span>main.data_governance.dictionary_cache</span>
+        <span>{cache_ns}</span>
       </div>
     </div>
     """, unsafe_allow_html=True)

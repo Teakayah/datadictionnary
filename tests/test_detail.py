@@ -46,7 +46,7 @@ def test_render_data_sample_unauthorized_unit():
             del sys.modules["src.ui.cards.detail"]
         from src.ui.cards.detail import render_data_sample
 
-    with patch("src.ui.cards.detail.get_authorized_table_names") as mock_get_auth, \
+    with patch("src.ui.cards.detail.get_select_authorized_table_names") as mock_get_auth, \
          patch("src.ui.cards.detail.st") as mock_st:
         mock_get_auth.return_value = set()
         mock_st.session_state = {"user_groups": ["group1"]}
@@ -130,7 +130,7 @@ class TestRenderTableBusinessNameEditor:
         mock_save.assert_called_once()
         mock_rerun.assert_not_called()
         assert len(at.error) > 0
-        assert at.error[0].value == "An error occurred."
+        assert at.error[0].value == "Invalid input"
 
     @patch("src.ui.cards.detail.get_table_business_name_override")
     def test_render_table_business_name_editor_fetch_defaults(self, mock_storage):
@@ -217,30 +217,33 @@ class TestRenderTableMetadataEditor:
 
 
 class TestRenderDataSample:
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     def test_render_data_sample_unauthorized(self, mock_auth):
         mock_auth.return_value = {"other.table"}
         at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
 
         assert at.error[0].value == en_locale["detail"]["unauthorized"]
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail._duckdb_available")
-    @patch("src.ui.cards.detail.run_query")
-    def test_render_data_sample_single_part_name(self, mock_run, mock_duckdb, mock_demo, mock_auth):
+    @patch("src.ui.cards.detail.requests.post")
+    def test_render_data_sample_invalid_table_name_in_prod(self, mock_post, mock_demo, mock_auth, monkeypatch):
+        monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
+        monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
         mock_auth.return_value = {"invalid-name"}
         mock_demo.return_value = False
-        mock_duckdb.return_value = False
-        mock_run.return_value = pd.DataFrame({"col": [1, 2]})
 
-        at = AppTest.from_function(data_sample_app, args=("invalid-name",)).run()
+        def app_with_token():
+            import streamlit as st
+            st.session_state["auth_token"] = {"access_token": "tok-123"}
+            from src.ui.cards.detail import render_data_sample
+            render_data_sample("invalid-name")
 
-        # It should process correctly and escape the single part name
-        mock_run.assert_called_once_with("SELECT * FROM IDENTIFIER(%(p0)s) LIMIT 100", {"p0": "invalid-name"})
-        assert len(at.dataframe) == 1
+        at = AppTest.from_function(app_with_token).run()
+        mock_post.assert_not_called()
+        assert at.error[0].value == en_locale["detail"]["preview_error"]
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
     def test_render_data_sample_demo_mode(self, mock_demo, mock_auth):
         mock_auth.return_value = {"cat.sch.tbl"}
@@ -253,7 +256,7 @@ class TestRenderDataSample:
         assert "status" in df.columns
         assert list(df["status"]) == ["NEW", "SHIPPED", "CLOSED"]
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
     def test_render_data_sample_bounded_height(self, mock_demo, mock_auth):
         import streamlit as st
@@ -268,82 +271,97 @@ class TestRenderDataSample:
         height = mock_df.call_args.kwargs.get("height")
         assert height is not None and 160 <= height <= 600
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail._duckdb_available")
-    @patch("src.ui.cards.detail.run_query")
-    def test_render_data_sample_duckdb_query(self, mock_run, mock_duckdb, mock_demo, mock_auth):
+    def test_render_data_sample_gated_when_live_preview_disabled(self, mock_demo, mock_auth, monkeypatch):
+        monkeypatch.delenv("ENABLE_LIVE_DATA_PREVIEW", raising=False)
         mock_auth.return_value = {"cat.sch.tbl"}
         mock_demo.return_value = False
-        mock_duckdb.return_value = True
-        mock_run.return_value = pd.DataFrame({"col": [1, 2]})
 
         at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
 
-        mock_run.assert_called_once()
-        sql = mock_run.call_args[0][0]
-        params = mock_run.call_args[0][1]
-        from src.config import CATALOG_CACHE
-        assert sql == "SELECT * FROM query_table(%(t)s) LIMIT 100"
-        assert params == {"t": f"{CATALOG_CACHE}.sch.tbl"}
-        assert len(at.dataframe) == 1
+        assert len(at.dataframe) == 0
+        assert len(at.info) == 1
+        assert at.info[0].value == en_locale["detail"]["preview_disabled"]
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail._duckdb_available")
-    @patch("src.ui.cards.detail.run_query")
-    def test_render_data_sample_duckdb_query_invalid_parts(self, mock_run, mock_duckdb, mock_demo, mock_auth):
-        mock_auth.return_value = {"not_three_parts"}
-        mock_demo.return_value = False
-        mock_duckdb.return_value = True
-        mock_run.return_value = pd.DataFrame({"col": [1, 2]})
-
-        at = AppTest.from_function(data_sample_app, args=("not_three_parts",)).run()
-
-        from src.config import CATALOG_CACHE
-        mock_run.assert_called_once_with("SELECT * FROM query_table(%(t)s) LIMIT 100", {"t": f"{CATALOG_CACHE}.not_three_parts"})
-        assert len(at.dataframe) == 1
-
-    @patch("src.ui.cards.detail.get_authorized_table_names")
-    @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail._duckdb_available")
-    @patch("src.ui.cards.detail.run_query")
-    def test_render_data_sample_prod_query(self, mock_run, mock_duckdb, mock_demo, mock_auth):
+    def test_render_data_sample_requires_delegated_token(self, mock_demo, mock_auth, monkeypatch):
+        monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
+        monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
         mock_auth.return_value = {"cat.sch.tbl"}
         mock_demo.return_value = False
-        mock_duckdb.return_value = False
-        mock_run.return_value = pd.DataFrame({"col": [1, 2]})
 
         at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
 
-        mock_run.assert_called_once_with("SELECT * FROM IDENTIFIER(%(p0)s).IDENTIFIER(%(p1)s).IDENTIFIER(%(p2)s) LIMIT 100", {"p0": "cat", "p1": "sch", "p2": "tbl"})
-        assert len(at.dataframe) == 1
+        assert len(at.dataframe) == 0
+        assert len(at.warning) == 1
+        assert at.warning[0].value == en_locale["detail"]["preview_token_required"]
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail._duckdb_available")
-    @patch("src.ui.cards.detail.run_query")
-    def test_render_data_sample_prod_query_no_data(self, mock_run, mock_duckdb, mock_demo, mock_auth):
+    @patch("src.ui.cards.detail.requests.post")
+    def test_render_data_sample_prod_query(self, mock_post, mock_demo, mock_auth, monkeypatch):
+        monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
+        monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
         mock_auth.return_value = {"cat.sch.tbl"}
         mock_demo.return_value = False
-        mock_duckdb.return_value = False
-        mock_run.return_value = pd.DataFrame()
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {"rows": [{"col": 1}, {"col": 2}]}
 
-        at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
+        def app_with_token():
+            import streamlit as st
+            st.session_state["auth_token"] = {"access_token": "delegated-tok"}
+            from src.ui.cards.detail import render_data_sample
+            render_data_sample("cat.sch.tbl")
+
+        at = AppTest.from_function(app_with_token).run()
+
+        mock_post.assert_called_once()
+        assert mock_post.call_args[0][0] == "https://table-data.internal/api/v1/tables/cat/sch/tbl/query"
+        assert mock_post.call_args[1]["headers"]["Authorization"] == "Bearer delegated-tok"
+        assert len(at.dataframe) == 1
+
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
+    @patch("src.ui.cards.detail.is_demo_mode")
+    @patch("src.ui.cards.detail.requests.post")
+    def test_render_data_sample_prod_query_no_data(self, mock_post, mock_demo, mock_auth, monkeypatch):
+        monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
+        monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
+        mock_auth.return_value = {"cat.sch.tbl"}
+        mock_demo.return_value = False
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {"rows": []}
+
+        def app_with_token():
+            import streamlit as st
+            st.session_state["auth_token"] = {"access_token": "delegated-tok"}
+            from src.ui.cards.detail import render_data_sample
+            render_data_sample("cat.sch.tbl")
+
+        at = AppTest.from_function(app_with_token).run()
 
         assert len(at.dataframe) == 0
         assert len(at.markdown) > 0
         assert en_locale["detail"]["preview_needs_data"] in at.markdown[-1].value
 
-    @patch("src.ui.cards.detail.get_authorized_table_names")
+    @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail.run_query")
-    def test_render_data_sample_exception(self, mock_run, mock_demo, mock_auth):
+    @patch("src.ui.cards.detail.requests.post")
+    def test_render_data_sample_exception(self, mock_post, mock_demo, mock_auth, monkeypatch):
+        monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
+        monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
         mock_auth.return_value = {"cat.sch.tbl"}
         mock_demo.return_value = False
-        mock_run.side_effect = Exception("Fetch Error")
+        mock_post.side_effect = Exception("Fetch Error")
 
-        at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
+        def app_with_token():
+            import streamlit as st
+            st.session_state["auth_token"] = {"access_token": "delegated-tok"}
+            from src.ui.cards.detail import render_data_sample
+            render_data_sample("cat.sch.tbl")
+
+        at = AppTest.from_function(app_with_token).run()
 
         assert len(at.error) > 0
         assert at.error[0].value == en_locale["detail"]["preview_error"]

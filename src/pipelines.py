@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 
 import logging
+import re
+import urllib.parse
 import uuid
 from datetime import datetime, timezone; UTC = timezone.utc
 
@@ -71,6 +73,16 @@ _RESOURCE_DATABRICKS = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
 _RESOURCE_AZURE_MGMT = "https://management.azure.com/"
 # _RESOURCE_ADO: The well-known, static 1st-party enterprise application ID for Azure DevOps.
 _RESOURCE_ADO        = "499b84ac-1321-427f-aa17-267ca6975798"
+
+_PATH_SEGMENT_RE = re.compile(r"^(?!.*\.\.)[^/?#\s\\]+\Z")
+
+
+def _safe_url_segment(value: Any, field_name: str) -> str:
+    """Validate and URL-encode a single REST path segment for ADF/ADO URLs."""
+    raw = "" if value is None else str(value)
+    if not raw or raw in (".", "..") or not _PATH_SEGMENT_RE.match(raw):
+        raise ValueError(f"Invalid pipeline path segment for {field_name}: {raw!r}")
+    return urllib.parse.quote(raw, safe="")
 
 # Map backend lifecycle states → progress %
 _DATABRICKS_PROGRESS = {
@@ -338,10 +350,10 @@ def _trigger_databricks(pipeline: dict, triggered_by: str) -> None:
 
 def _trigger_adf(pipeline: dict, triggered_by: str) -> None:
     import requests
-    sub  = pipeline["adf_subscription_id"]
-    rg   = pipeline["adf_resource_group"]
-    fact = pipeline["adf_factory_name"]
-    pipe = pipeline["adf_pipeline_name"]
+    sub  = _safe_url_segment(pipeline.get("adf_subscription_id"), "adf_subscription_id")
+    rg   = _safe_url_segment(pipeline.get("adf_resource_group"), "adf_resource_group")
+    fact = _safe_url_segment(pipeline.get("adf_factory_name"), "adf_factory_name")
+    pipe = _safe_url_segment(pipeline.get("adf_pipeline_name"), "adf_pipeline_name")
     token = _get_sp_token(_RESOURCE_AZURE_MGMT)
     url = (
         f"https://management.azure.com/subscriptions/{sub}/resourceGroups/{rg}"
@@ -356,9 +368,9 @@ def _trigger_adf(pipeline: dict, triggered_by: str) -> None:
 
 def _trigger_ado(pipeline: dict, triggered_by: str) -> None:
     import requests
-    org  = pipeline["ado_organization"]
-    proj = pipeline["ado_project"]
-    pid  = pipeline["ado_pipeline_id"]
+    org  = _safe_url_segment(pipeline.get("ado_organization"), "ado_organization")
+    proj = _safe_url_segment(pipeline.get("ado_project"), "ado_project")
+    pid  = _safe_url_segment(pipeline.get("ado_pipeline_id"), "ado_pipeline_id")
     token = _get_sp_token(_RESOURCE_ADO)
     url = (
         f"https://dev.azure.com/{org}/{proj}"
@@ -425,14 +437,15 @@ def _status_databricks(run_id: str) -> dict:
 
 def _status_adf(pipeline: dict, run_id: str) -> dict:
     import requests
-    sub  = pipeline["adf_subscription_id"]
-    rg   = pipeline["adf_resource_group"]
-    fact = pipeline["adf_factory_name"]
+    sub  = _safe_url_segment(pipeline.get("adf_subscription_id"), "adf_subscription_id")
+    rg   = _safe_url_segment(pipeline.get("adf_resource_group"), "adf_resource_group")
+    fact = _safe_url_segment(pipeline.get("adf_factory_name"), "adf_factory_name")
+    safe_run_id = _safe_url_segment(run_id, "run_id")
     token = _get_sp_token(_RESOURCE_AZURE_MGMT)
     url = (
         f"https://management.azure.com/subscriptions/{sub}/resourceGroups/{rg}"
         f"/providers/Microsoft.DataFactory/factories/{fact}"
-        f"/pipelineruns/{run_id}?api-version=2018-06-01"
+        f"/pipelineruns/{safe_run_id}?api-version=2018-06-01"
     )
     resp = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=20)
     resp.raise_for_status()
@@ -446,13 +459,14 @@ def _status_adf(pipeline: dict, run_id: str) -> dict:
 
 def _status_ado(pipeline: dict, run_id: str) -> dict:
     import requests
-    org  = pipeline["ado_organization"]
-    proj = pipeline["ado_project"]
-    pid  = pipeline["ado_pipeline_id"]
+    org  = _safe_url_segment(pipeline.get("ado_organization"), "ado_organization")
+    proj = _safe_url_segment(pipeline.get("ado_project"), "ado_project")
+    pid  = _safe_url_segment(pipeline.get("ado_pipeline_id"), "ado_pipeline_id")
+    safe_run_id = _safe_url_segment(run_id, "run_id")
     token = _get_sp_token(_RESOURCE_ADO)
     url = (
         f"https://dev.azure.com/{org}/{proj}"
-        f"/_apis/pipelines/{pid}/runs/{run_id}?api-version=7.0"
+        f"/_apis/pipelines/{pid}/runs/{safe_run_id}?api-version=7.0"
     )
     resp = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=20)
     resp.raise_for_status()
@@ -500,14 +514,15 @@ def _cancel_databricks(run_id: str) -> None:
 
 def _cancel_adf(pipeline: dict, run_id: str) -> None:
     import requests
-    sub  = pipeline["adf_subscription_id"]
-    rg   = pipeline["adf_resource_group"]
-    fact = pipeline["adf_factory_name"]
+    sub  = _safe_url_segment(pipeline.get("adf_subscription_id"), "adf_subscription_id")
+    rg   = _safe_url_segment(pipeline.get("adf_resource_group"), "adf_resource_group")
+    fact = _safe_url_segment(pipeline.get("adf_factory_name"), "adf_factory_name")
+    safe_run_id = _safe_url_segment(run_id, "run_id")
     token = _get_sp_token(_RESOURCE_AZURE_MGMT)
     url = (
         f"https://management.azure.com/subscriptions/{sub}/resourceGroups/{rg}"
         f"/providers/Microsoft.DataFactory/factories/{fact}"
-        f"/pipelineruns/{run_id}/cancel?api-version=2018-06-01"
+        f"/pipelineruns/{safe_run_id}/cancel?api-version=2018-06-01"
     )
     resp = requests.post(url, json={}, headers={"Authorization": f"Bearer {token}"}, timeout=20)
     resp.raise_for_status()
@@ -515,13 +530,14 @@ def _cancel_adf(pipeline: dict, run_id: str) -> None:
 
 def _cancel_ado(pipeline: dict, run_id: str) -> None:
     import requests
-    org  = pipeline["ado_organization"]
-    proj = pipeline["ado_project"]
+    org  = _safe_url_segment(pipeline.get("ado_organization"), "ado_organization")
+    proj = _safe_url_segment(pipeline.get("ado_project"), "ado_project")
+    safe_run_id = _safe_url_segment(run_id, "run_id")
     token = _get_sp_token(_RESOURCE_ADO)
     # ADO cancel goes through the Build API
     url = (
         f"https://dev.azure.com/{org}/{proj}"
-        f"/_apis/build/builds/{run_id}?api-version=7.0"
+        f"/_apis/build/builds/{safe_run_id}?api-version=7.0"
     )
     resp = requests.patch(
         url,

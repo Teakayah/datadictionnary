@@ -243,6 +243,14 @@ _SCHEMA_STATEMENTS = (
             read_at          TIMESTAMP
         )
     """,
+    """
+        CREATE TABLE IF NOT EXISTS user_data.search_analytics (
+            query         VARCHAR,
+            results_count INTEGER,
+            user_email    VARCHAR,
+            timestamp     TIMESTAMP DEFAULT current_timestamp
+        )
+    """,
 )
 
 def _initialize_schema(con):
@@ -448,3 +456,11 @@ def _run_duckdb_query(query, params=None):
     with conn.cursor() as cursor:
         cursor.execute(query, params)
         return cursor.fetchall_as_pandas()
+
+
+def get_user_data_adapter():
+    """Return the configured user_data adapter ('postgres' or 'duckdb')."""
+    from src.db.postgres_adapter import get_postgres_adapter, is_postgres_backend
+    if is_postgres_backend():
+        return get_postgres_adapter()
+    return _DuckDBConn(DUCKDB_PATH)

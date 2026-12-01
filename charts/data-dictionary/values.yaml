@@ -144,6 +144,15 @@ redis:
     pullPolicy: IfNotPresent
   port: 6379
   maxmemory: "256mb"
+  auth:
+    enabled: true
+    passwordSecretKey: REDIS_PASSWORD
+  tls:
+    enabled: false
+    existingSecret: ""
+    certFilename: tls.crt
+    keyFilename: tls.key
+    caFilename: ca.crt
   persistence:
     enabled: true
     size: 1Gi
@@ -177,6 +186,7 @@ config:
   environment: production
   logLevel: INFO
   redirectUri: https://datadictionary.internal/
+  userDataBackend: duckdb
   duckdbPath: /data/dictionary_cache.duckdb
   syncHealthzPort: 8765
   # Comma-separated CORS origins for dd-api (leave empty for "*" in dev).
@@ -218,6 +228,8 @@ secrets:
     SMTP_FROM: placeholder
     EDITOR_GROUPS: placeholder
     ADMIN_GROUPS: placeholder
+    REDIS_PASSWORD: placeholder
+    POSTGRES_DSN: placeholder
 
 # ── Ingress (nginx) ───────────────────────────────────────────────────────────
 ingress:

@@ -4,18 +4,17 @@ import pandas as pd
 
 @patch("src.pages.glossary.get_authorized_table_names", return_value={"catalog.schema.visible"})
 def test_glossary_unauthorized_table(mock_auth):
-    mock_demo = pd.DataFrame([
+    mock_glossary = pd.DataFrame([
         {
             "term": "Test Term",
             "definition": "Definition",
-            "business_owner": "owner",
-            "technical_steward": "steward",
-            "tags": "tag1,tag2",
+            "domain": "Finance",
+            "steward": "steward",
             "related_tables": ["catalog.schema.visible", "catalog.schema.hidden"],
             "calculation": "calc"
         }
     ])
-    with patch("src.pages.glossary._DEMO_GLOSSARY", mock_demo):
+    with patch("src.pages.glossary.get_glossary_terms", return_value=mock_glossary):
         def app():
             from src.pages import glossary
             glossary.render_glossary(["group1"])
@@ -35,18 +34,17 @@ def test_glossary_unauthorized_table(mock_auth):
 @patch("src.pages.glossary._pref_upsert")
 @patch("src.pages.glossary._pref_delete")
 def test_glossary_bookmarks(mock_del, mock_upsert, mock_auth):
-    mock_demo = pd.DataFrame([
+    mock_glossary = pd.DataFrame([
         {
             "term": "Test Term",
             "definition": "Definition",
-            "business_owner": "owner",
-            "technical_steward": "steward",
-            "tags": "tag1,tag2",
+            "domain": "Finance",
+            "steward": "steward",
             "related_tables": ["catalog.schema.visible"],
             "calculation": "calc"
         }
     ])
-    with patch("src.pages.glossary._DEMO_GLOSSARY", mock_demo):
+    with patch("src.pages.glossary.get_glossary_terms", return_value=mock_glossary):
         def app():
             import streamlit as st
             if "bookmarks" not in st.session_state:

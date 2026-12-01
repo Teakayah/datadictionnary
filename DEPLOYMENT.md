@@ -356,3 +356,31 @@ When `ENABLE_MOCK_AUTH=true` and `ENVIRONMENT=development` are set, the sign-in 
 Each persona also sees the tables granted to `SELECT_ALL_USERS`. The app filters catalog queries by the groups assigned to the signed-in persona.
 
 No Databricks credentials are needed for local development. The sync job does not need to run if `DUCKDB_PATH` points to the pre-generated test file.
+
+---
+
+## 10. Multi-replica HA (PostgreSQL), Redis Auth/TLS, and UC Principal Mapping
+
+### PostgreSQL mutable `user_data` backend (`USER_DATA_BACKEND=postgres`)
+
+By default (`USER_DATA_BACKEND=duckdb`), mutable tables (`audit_log`, `pending_sync`, `user_preferences`, `comments`, overrides, pipelines, `site_settings`, `search_analytics`) live in DuckDB and `app.replicas` must stay at `1`.
+
+To scale `dd-app` or `dd-sync-worker` beyond 1 replica:
+
+1. Provision PostgreSQL and supply `POSTGRES_DSN` in the `dd-secrets` Secret (`postgresql://user:pass@host:5432/datadictionary?sslmode=require`).
+2. Set `config.userDataBackend: postgres` in Helm values (enforced by `charts/data-dictionary/values.schema.json` whenever `app.replicas > 1` or `replicaCount > 1`).
+3. Run `PostgresUserDataAdapter(auto_migrate=True)` or start `dd-sync-worker` — DDL migrations create the `user_data` schema and tables idempotently, and queue draining uses `SELECT ... FOR UPDATE SKIP LOCKED`.
+
+### Redis authentication and TLS
+
+- In-chart Redis enables `--requirepass $(REDIS_PASSWORD)` from `dd-secrets` (`redis.auth.enabled: true`). Set `REDIS_PASSWORD` in `dd-secrets` (do not embed passwords in `ConfigMap` `REDIS_URL`).
+- To enable Redis TLS, provide a Secret containing `tls.crt`, `tls.key`, and `ca.crt`, and set `redis.tls.enabled=true` and `redis.tls.existingSecret=<secret-name>`. The chart switches `REDIS_URL` to `rediss://...` and populates `REDIS_TLS_CA_FILE`.
+
+### Unity Catalog principal mapping & `account users` gating
+
+- Configure `ENTRA_UC_PRINCIPAL_MAP_PATH` (mounted JSON file) or `ENTRA_UC_PRINCIPAL_MAP_JSON` so `scripts/sync_metadata.py` populates `principal_mappings` and translates UC group names to Entra Group Object IDs.
+- Broad built-in UC groups (`account users`) are excluded by default (`ALLOW_UC_ACCOUNT_USERS_GRANT=false`). Set `ALLOW_UC_ACCOUNT_USERS_GRANT=true` only if intentional organization-wide visibility is desired.
+
+### Joint Deployment CI (`PORTAL_READ_TOKEN`)
+
+`.github/workflows/joint-deployment.yml` checks out `Teakayah/dataportal` alongside this repository. Configure repository secret `PORTAL_READ_TOKEN` (a fine-grained read-only PAT with `contents:read` on `Teakayah/dataportal`) before running the workflow against private repositories.

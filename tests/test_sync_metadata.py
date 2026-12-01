@@ -100,6 +100,10 @@ def test_setup_cache_tables(mock_get_sql_connection):
     )
     assert "event_type" in calls[13][0][0], "audit_log DDL must include event_type"
     assert "actor_email" in calls[13][0][0], "audit_log DDL must include actor_email"
+    assert f"CREATE TABLE IF NOT EXISTS {CATALOG_CACHE}.{SCHEMA_CACHE}.principal_mappings" in all_sql
+    assert "entra_oid" in all_sql
+    assert "uc_principal" in all_sql
+    assert "principal_type" in all_sql
 
 
 @patch("scripts.sync_metadata.concurrent.futures.ThreadPoolExecutor")
@@ -431,3 +435,78 @@ def test_fetch_lineage_missing_name():
     )
 
     assert len(entries) == 0
+
+
+class TestPrincipalReconciliation:
+    def test_load_principal_mappings_from_file_and_json(self, monkeypatch, tmp_path):
+        import json
+        from scripts.sync_metadata import load_principal_mappings
+
+        map_file = tmp_path / "mappings.json"
+        map_file.write_text(json.dumps({
+            "Finance Analysts": "oid-fin-1",
+            "HR Readers": {"entra_oid": "oid-hr-1", "principal_type": "group"},
+        }), encoding="utf-8")
+        monkeypatch.setenv("ENTRA_UC_PRINCIPAL_MAP_PATH", str(map_file))
+        monkeypatch.setenv("ENTRA_UC_PRINCIPAL_MAP_JSON", json.dumps([
+            {"uc_principal": "Service Principal X", "entra_oid": "oid-sp-1", "principal_type": "service_principal"},
+        ]))
+
+        mappings = load_principal_mappings()
+        by_uc = {m["uc_principal"]: m for m in mappings}
+        assert by_uc["Finance Analysts"]["entra_oid"] == "oid-fin-1"
+        assert by_uc["HR Readers"]["entra_oid"] == "oid-hr-1"
+        assert by_uc["Service Principal X"]["entra_oid"] == "oid-sp-1"
+        assert by_uc["Service Principal X"]["principal_type"] == "service_principal"
+
+    def test_reconcile_inherited_grants_preserves_privileges_and_maps_oids(self):
+        from scripts.sync_metadata import reconcile_permissions
+
+        tables_data = [
+            {"full_name": "cat1.sch1.t1", "catalog_name": "cat1", "schema_name": "sch1"},
+            {"full_name": "cat1.sch2.t2", "catalog_name": "cat1", "schema_name": "sch2"},
+        ]
+        table_grants = [
+            {"table_full_name": "cat1.sch1.t1", "principal": "Browser Group", "privilege": "BROWSE"},
+        ]
+        namespace_grants = [
+            {"catalog_name": "cat1", "schema_name": None, "principal": "Catalog Admins", "privilege": "ALL PRIVILEGES"},
+            {"catalog_name": "cat1", "schema_name": None, "principal": "Schema Readers", "privilege": "USE CATALOG"},
+            {"catalog_name": "cat1", "schema_name": "sch1", "principal": "Schema Readers", "privilege": "USE SCHEMA"},
+            {"catalog_name": "cat1", "schema_name": "sch1", "principal": "Schema Readers", "privilege": "SELECT"},
+            # Missing USE CATALOG — must NOT inherit table grants
+            {"catalog_name": "cat1", "schema_name": "sch2", "principal": "No Cat Group", "privilege": "USE SCHEMA"},
+            {"catalog_name": "cat1", "schema_name": "sch2", "principal": "No Cat Group", "privilege": "SELECT"},
+        ]
+        mappings = [
+            {"uc_principal": "Browser Group", "entra_oid": "oid-browser", "principal_type": "group"},
+            {"uc_principal": "Catalog Admins", "entra_oid": "oid-cat-admin", "principal_type": "group"},
+            {"uc_principal": "Schema Readers", "entra_oid": "oid-sch-read", "principal_type": "group"},
+            {"uc_principal": "No Cat Group", "entra_oid": "oid-no-cat", "principal_type": "group"},
+        ]
+
+        rows = reconcile_permissions(
+            table_grants, namespace_grants, tables_data,
+            principal_mappings=mappings, allow_account_users=False,
+        )
+        triples = {(r["table_full_name"], r["principal"], r["privilege"]) for r in rows}
+
+        assert ("cat1.sch1.t1", "oid-browser", "BROWSE") in triples
+        assert ("cat1.sch1.t1", "oid-cat-admin", "SELECT") in triples
+        assert ("cat1.sch2.t2", "oid-cat-admin", "SELECT") in triples
+        assert ("cat1.sch1.t1", "oid-sch-read", "SELECT") in triples
+        assert ("cat1.sch2.t2", "oid-sch-read", "SELECT") not in triples
+        assert all(p != "oid-no-cat" for _, p, _ in triples)
+
+    def test_account_users_gated_by_env_flag(self, monkeypatch):
+        from scripts.sync_metadata import reconcile_permissions
+
+        tables_data = [{"full_name": "c.s.t", "catalog_name": "c", "schema_name": "s"}]
+        table_grants = [{"table_full_name": "c.s.t", "principal": "account users", "privilege": "SELECT"}]
+
+        monkeypatch.delenv("ALLOW_UC_ACCOUNT_USERS_GRANT", raising=False)
+        assert reconcile_permissions(table_grants, [], tables_data) == []
+
+        monkeypatch.setenv("ALLOW_UC_ACCOUNT_USERS_GRANT", "true")
+        rows = reconcile_permissions(table_grants, [], tables_data)
+        assert rows == [{"table_full_name": "c.s.t", "principal": "SELECT_ALL_USERS", "privilege": "SELECT"}]

@@ -13,8 +13,11 @@ data:
   SYNC_HEALTHZ_PORT: "8765"
   LOG_LEVEL: "INFO"
   REDIRECT_URI: "https://datadictionary.internal/"
+  # Use 'postgres' (with POSTGRES_DSN in dd-secrets) for multi-replica HA deployments.
+  USER_DATA_BACKEND: "duckdb"
   DUCKDB_PATH: "/data/dictionary_cache.duckdb"
   # Redis — shared by the Streamlit app, API server, and sync daemon.
+  # Use rediss://dd-redis:6379 and REDIS_TLS_CA_FILE=/etc/redis/tls/ca.crt when TLS is enabled.
   REDIS_URL: "redis://dd-redis:6379"
   # API_AUDIENCE defaults to CLIENT_ID. Set explicitly when the API uses
   # a separate app registration from the Streamlit app.

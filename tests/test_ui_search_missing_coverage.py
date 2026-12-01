@@ -62,7 +62,7 @@ def test_search_coverage_lines():
          patch("src.pages.search.get_column_overrides", return_value={}), \
          patch("src.pages.search.is_power_user", return_value=True), \
          patch("src.ui.lineage.render_lineage_fullscreen"), \
-         patch("src.pages.search.render_table_metadata_editor"), \
+         patch("src.pages.search.render_unified_table_editor"), \
          patch("src.pages.search.t", side_effect=lambda k, **kw: k):
 
         at.run()
@@ -137,7 +137,7 @@ def test_search_lineage_expand_and_metadata_edit_coverage():
          patch("src.pages.search.get_column_overrides", return_value={}), \
          patch("src.pages.search.is_power_user", return_value=True), \
          patch("src.pages.search.render_lineage_graph", return_value=None) as mock_graph, \
-         patch("src.pages.search.render_table_metadata_editor") as mock_editor, \
+         patch("src.pages.search.render_unified_table_editor") as mock_editor, \
          patch("src.pages.search.t", side_effect=lambda k, **kw: k):
 
         at.run()
@@ -145,7 +145,7 @@ def test_search_lineage_expand_and_metadata_edit_coverage():
         mock_graph.assert_called_once()
         assert mock_graph.call_args.kwargs["full_name"] == "main.sales.orders"
 
-        # Test metadata editor (line 192)
+        # Test unified editorial dialog trigger with raw unescaped steward email
         assert len([b for b in at.button if b.key == "edit_tbl_main.sales.orders"]) == 1
         at.button(key="edit_tbl_main.sales.orders").click().run()
         mock_editor.assert_called_once()

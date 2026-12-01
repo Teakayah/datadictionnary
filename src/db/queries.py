@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import pandas as pd
 import numpy as np
@@ -193,11 +194,120 @@ def run_query(query, params=None, *, cache: bool = True):
     return _base_run_query(query, params, cache=cache)
 
 
+_SELECT_PRIVILEGES = frozenset({"SELECT", "ALL PRIVILEGES", "ALL_PRIVILEGES"})
+_GLOSSARY_COLUMNS = [
+    "term",
+    "definition",
+    "calculation",
+    "domain",
+    "steward",
+    "related_tables",
+]
+
+
+def _normalize_related_tables(val) -> list[str]:
+    """Normalize a glossary row's related_tables column into a list of table full names."""
+    if val is None:
+        return []
+    if isinstance(val, float) and pd.isna(val):
+        return []
+    if hasattr(val, "tolist") and not isinstance(val, (str, bytes)):
+        val = val.tolist()
+    if isinstance(val, (list, tuple)):
+        return [str(x).strip() for x in val if x is not None and str(x).strip()]
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    return [str(x).strip() for x in parsed if x is not None and str(x).strip()]
+            except Exception:
+                pass
+        return [part.strip() for part in s.split(",") if part.strip()]
+    return []
+
+
 @st.cache_data(ttl="1h", show_spinner=False)
 def get_authorized_table_names(groups):
     """Retrieve a set of full names for tables the user is authorized to access."""
     df = get_authorized_tables(groups)
     return set(df["full_name"].unique()) if df is not None and not df.empty else set()
+
+
+@st.cache_data(ttl="1h", show_spinner=False)
+def get_select_authorized_table_names(groups) -> set[str]:
+    """Retrieve full names of tables where the user holds SELECT-level data privileges.
+
+    Strictly filters on ``privilege IN ('SELECT', 'ALL PRIVILEGES', 'ALL_PRIVILEGES')``
+    (case-insensitive) so metadata-only ``BROWSE`` grants never unlock data preview.
+    """
+    norm_groups = tuple(groups) if groups else ()
+    if is_demo_mode():
+        principals = set(norm_groups) | {"SELECT_ALL_USERS"}
+        allowed: set[str] = set()
+        for table_fn, grants_df in _DEMO_GRANTS.items():
+            if grants_df is None or grants_df.empty:
+                continue
+            for row in grants_df.to_dict("records"):
+                priv = str(row.get("privilege", "") or "").strip().upper()
+                if row.get("principal") in principals and priv in _SELECT_PRIVILEGES:
+                    allowed.add(str(table_fn))
+        return allowed
+
+    group_placeholders, params = _build_auth_filters(norm_groups)
+    sql_query = (
+        f"""
+        SELECT DISTINCT p.table_full_name, p.privilege
+        FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p
+        WHERE UPPER(TRIM(COALESCE(p.privilege, ''))) IN ('SELECT', 'ALL PRIVILEGES', 'ALL_PRIVILEGES')
+          AND (p.principal IN ({group_placeholders}) OR p.principal = 'SELECT_ALL_USERS')
+        """
+    )  # nosec B608
+    df = run_query(sql_query, params)
+    if df is None or df.empty or "table_full_name" not in df.columns:
+        return set()
+    if "privilege" in df.columns:
+        priv_mask = df["privilege"].fillna("").astype(str).str.strip().str.upper().isin(_SELECT_PRIVILEGES)
+        df = df[priv_mask]
+    return set(df["table_full_name"].dropna().astype(str).unique())
+
+
+def get_glossary_terms() -> pd.DataFrame:
+    """Return business glossary terms from UC/DuckDB, or _DEMO_GLOSSARY in demo mode."""
+    if is_demo_mode():
+        if _DEMO_GLOSSARY is None or _DEMO_GLOSSARY.empty:
+            return pd.DataFrame(columns=_GLOSSARY_COLUMNS)
+        df = _DEMO_GLOSSARY.copy()
+        for col in _GLOSSARY_COLUMNS:
+            if col not in df.columns:
+                df[col] = [[] for _ in range(len(df))] if col == "related_tables" else ""
+        df["related_tables"] = df["related_tables"].apply(_normalize_related_tables)
+        return df
+
+    sql_query = (
+        f"SELECT term, definition, calculation, domain, steward, related_tables "
+        f"FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.glossary_terms "
+        f"ORDER BY term"
+    )  # nosec B608
+    try:
+        df = _base_run_query(sql_query, {})
+    except Exception as exc:
+        logging.warning("Could not load glossary_terms table: %s", exc)
+        return pd.DataFrame(columns=_GLOSSARY_COLUMNS)
+
+    if df is None or df.empty:
+        return pd.DataFrame(columns=_GLOSSARY_COLUMNS)
+    df = df.copy()
+    for col in _GLOSSARY_COLUMNS:
+        if col not in df.columns:
+            df[col] = [[] for _ in range(len(df))] if col == "related_tables" else ""
+    df["related_tables"] = df["related_tables"].apply(_normalize_related_tables)
+    for col in ("term", "definition", "calculation", "domain", "steward"):
+        df[col] = df[col].fillna("").astype(str)
+    return df[_GLOSSARY_COLUMNS]
 
 
 @st.cache_data(ttl="1h", show_spinner=False)
@@ -586,7 +696,7 @@ def _search_keywords(query: str, groups: tuple):
           )
           AND (p.principal IN ({2}) OR p.principal = 'SELECT_ALL_USERS')
 
-        LIMIT 50
+        LIMIT 500
     """
     ).format(CATALOG_CACHE, SCHEMA_CACHE, group_placeholders, _table_overrides_tbl, _overrides_tbl)  # nosec B608
 
@@ -606,18 +716,19 @@ def _search_keywords(query: str, groups: tuple):
             sql_results = sql_results.assign(description=_desc_src)
 
     term_matches = []
-    if _DEMO_GLOSSARY is not None and not _DEMO_GLOSSARY.empty and query:
+    glossary_source = get_glossary_terms() if query else pd.DataFrame()
+    if glossary_source is not None and not glossary_source.empty and query:
         _allowed_fns = get_authorized_table_names(groups)
         query_lower = query.lower()
-        mask = _DEMO_GLOSSARY["term"].str.lower().str.contains(
+        mask = glossary_source["term"].fillna("").astype(str).str.lower().str.contains(
             query_lower, regex=False, na=False
-        ) | _DEMO_GLOSSARY["definition"].str.lower().str.contains(
+        ) | glossary_source["definition"].fillna("").astype(str).str.lower().str.contains(
             query_lower, regex=False, na=False
         )
-        glossary_df = _DEMO_GLOSSARY[mask]
+        glossary_df = glossary_source[mask]
         # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
         for row in glossary_df.to_dict("records"):
-            related_tables = row.get("related_tables", []) if isinstance(row, dict) else getattr(row, "related_tables", [])
+            related_tables = _normalize_related_tables(row.get("related_tables", []))
             target_table = related_tables[0] if related_tables else ""
             if target_table and target_table not in _allowed_fns:
                 continue
@@ -625,13 +736,14 @@ def _search_keywords(query: str, groups: tuple):
             term_matches.append(
                 {
                     "full_name": target_table,
-                    "name": row.get("term", "") if isinstance(row, dict) else getattr(row, "term", ""),
+                    "name": row.get("term", ""),
                     "match_type": "Glossary",
-                    "description": row.get("definition", "") if isinstance(row, dict) else getattr(row, "definition", ""),
+                    "description": row.get("definition", ""),
                     "table_description": "",
                     "catalog_name": parts[0] if len(parts) == 3 else "",
                     "schema_name": parts[1] if len(parts) == 3 else "",
                     "table_name": parts[2] if len(parts) == 3 else "",
+                    "dq_score": "",
                 }
             )
 

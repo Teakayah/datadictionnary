@@ -48,6 +48,26 @@ spec:
             - allkeys-lru
             - --save
             - ""
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            # For Redis TLS in production, add:
+            # - --port
+            # - "0"
+            # - --tls-port
+            # - "6379"
+            # - --tls-cert-file
+            # - /etc/redis/tls/tls.crt
+            # - --tls-key-file
+            # - /etc/redis/tls/tls.key
+            # - --tls-ca-cert-file
+            # - /etc/redis/tls/ca.crt
+
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dd-secrets
+                  key: REDIS_PASSWORD
 
           ports:
             - name: redis
@@ -91,7 +111,7 @@ spec:
 
           readinessProbe:
             exec:
-              command: ["sh", "-c", "redis-cli ping | grep PONG && echo ready"]
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep PONG && echo ready"]
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3

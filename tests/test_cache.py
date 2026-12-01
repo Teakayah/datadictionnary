@@ -149,3 +149,16 @@ class TestDelete:
         mock_client.delete = AsyncMock(side_effect=Exception("connection refused"))
         with patch("redis.asyncio.from_url", return_value=mock_client):
             _run(rc.delete("key"))  # should not raise
+
+
+class TestGroupNormalizationAndEpoch:
+    def test_normalize_groups_sorts_and_deduplicates(self):
+        assert rc.normalize_groups(["g2", "g1", "g2", None]) == ("g1", "g2")
+
+    def test_bump_cache_epoch_changes_get_cache_epoch(self, monkeypatch):
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        rc._client = None
+        before = _run(rc.get_cache_epoch())
+        rc.bump_cache_epoch()
+        after = _run(rc.get_cache_epoch())
+        assert before != after

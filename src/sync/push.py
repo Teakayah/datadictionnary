@@ -411,24 +411,31 @@ def _process_sync_queue(conn=None) -> int:
         conn = _get_write_connection()
     batch_size = _SYNC_BATCH_SIZE
     try:
-        with conn.cursor() as cursor:
-            # Multi-tier priority: order by sync_type weight, then by age
-            # Weights: COLUMN_DEF/TABLE_DESC=1, STEWARD/TAG/COMMENT=2, AUDIT=3
-            priority_sql = """
-                CASE
-                    WHEN sync_type IN ('COLUMN_DEF', 'TABLE_DESC', 'TABLE_BUSINESS_NAME') THEN 1
-                    WHEN sync_type IN ('STEWARD', 'TAG', 'COMMENT') THEN 2
-                    ELSE 3
-                END
-            """
-            cursor.execute(
-                f"SELECT sync_id, sync_type, table_full_name, payload_json, attempts, queued_by "
-                f"FROM user_data.pending_sync "
-                f"WHERE status = 'pending' AND attempts < %(max)s "
-                f"ORDER BY {priority_sql} ASC, queued_at ASC LIMIT %(limit)s",
-                {"max": _SYNC_MAX_ATTEMPTS, "limit": batch_size},
+        preclaimed = getattr(conn, "_claims_sync_atomically", False) is True
+        if preclaimed:
+            rows = conn.claim_pending_sync_batch(
+                batch_size=batch_size,
+                max_attempts=_SYNC_MAX_ATTEMPTS,
             )
-            rows = cursor.fetchall()
+        else:
+            with conn.cursor() as cursor:
+                # Multi-tier priority: order by sync_type weight, then by age
+                # Weights: COLUMN_DEF/TABLE_DESC=1, STEWARD/TAG/COMMENT=2, AUDIT=3
+                priority_sql = """
+                    CASE
+                        WHEN sync_type IN ('COLUMN_DEF', 'TABLE_DESC', 'TABLE_BUSINESS_NAME') THEN 1
+                        WHEN sync_type IN ('STEWARD', 'TAG', 'COMMENT') THEN 2
+                        ELSE 3
+                    END
+                """
+                cursor.execute(
+                    f"SELECT sync_id, sync_type, table_full_name, payload_json, attempts, queued_by "
+                    f"FROM user_data.pending_sync "
+                    f"WHERE status = 'pending' AND attempts < %(max)s "
+                    f"ORDER BY {priority_sql} ASC, queued_at ASC LIMIT %(limit)s",
+                    {"max": _SYNC_MAX_ATTEMPTS, "limit": batch_size},
+                )
+                rows = cursor.fetchall()
 
         if not rows:
             return 0
@@ -437,14 +444,17 @@ def _process_sync_queue(conn=None) -> int:
         for row in rows:
             sync_id, stype, table_fn, payload_str, attempts, queued_by = row
             payload = json.loads(payload_str)
-            new_attempts = attempts + 1
-
-            # Optimistic update: mark syncing
-            with conn.cursor() as cursor:
-                cursor.execute_write(
-                    "UPDATE user_data.pending_sync SET status='syncing', attempts=%(att)s, last_attempt_at=current_localtimestamp() WHERE sync_id=%(id)s",
-                    {"att": new_attempts, "id": sync_id},
-                )
+            if preclaimed:
+                # Postgres claim_pending_sync_batch already set status='syncing' and incremented attempts.
+                new_attempts = attempts
+            else:
+                new_attempts = attempts + 1
+                # Optimistic update: mark syncing
+                with conn.cursor() as cursor:
+                    cursor.execute_write(
+                        "UPDATE user_data.pending_sync SET status='syncing', attempts=%(att)s, last_attempt_at=current_localtimestamp() WHERE sync_id=%(id)s",
+                        {"att": new_attempts, "id": sync_id},
+                    )
 
             try:
                 _push_to_databricks(stype, table_fn, payload)

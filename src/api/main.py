@@ -24,7 +24,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.auth import _validate_auth_config, validate_token
-from src.api.routers import health, lineage, search, tables
+from src.api.routers import admin, health, lineage, search, tables
 from src.mcp_server.server import _current_user, mcp
 
 # Ensure multi-worker / multi-pod API instances attach user_data in read-only mode by default.
@@ -91,7 +91,11 @@ async def lifespan(app: FastAPI):
 # forbidden by the CORS spec anyway.
 
 _raw = os.getenv("ALLOWED_ORIGINS", "")
-ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw.split(",") if o.strip()] or ["*"]
+_env = os.getenv("ENVIRONMENT", "production").lower()
+ALLOWED_ORIGINS: list[str] = (
+    [o.strip() for o in _raw.split(",") if o.strip()]
+    or (["*"] if _env == "development" else [])
+)
 
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
@@ -110,6 +114,7 @@ app = FastAPI(
         {"name": "tables", "description": "Table listings and column details"},
         {"name": "search", "description": "Full-text and hybrid search"},
         {"name": "lineage", "description": "Data lineage traversal"},
+        {"name": "admin", "description": "Scoped administrative status, audit, and sync operations"},
     ],
 )
 
@@ -121,14 +126,22 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,          # Bearer token in header, never cookies
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept"],
-    expose_headers=[],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "X-Correlation-ID",
+        "X-Target-Environment",
+        "Idempotency-Key",
+    ],
+    expose_headers=["X-Correlation-ID"],
 )
 
 app.include_router(health.router)
 app.include_router(tables.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(lineage.router, prefix="/api/v1")
+app.include_router(admin.router, prefix="/api/v1")
 
 
 # ── MCP sub-app with auth middleware ──────────────────────────────────────────

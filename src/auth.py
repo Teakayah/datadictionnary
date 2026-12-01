@@ -41,7 +41,7 @@ import msal
 import streamlit as st
 
 from src.config import (
-    CLIENT_ID, AUTHORITY, CLIENT_SECRET, SCOPE, REDIRECT_URI, MOCK_DEPT, is_demo_mode,
+    CLIENT_ID, AUTHORITY, CLIENT_SECRET, SCOPE, REDIRECT_URI, TENANT_ID, MOCK_DEPT, is_demo_mode,
 )
 from src.demo.personas import DEMO_PERSONAS
 from src.i18n import t
@@ -51,12 +51,41 @@ from src.ui.header import render_footer, MS_LOGO_SVG
 TOKEN_REFRESH_BUFFER_S = 300  # 5 minutes
 
 
-@st.cache_resource(show_spinner=False)
+def _load_session_token_cache():
+    """Load the per-session MSAL SerializableTokenCache from session_state."""
+    cache = msal.SerializableTokenCache()
+    serialized = st.session_state.get("_msal_token_cache")
+    if isinstance(serialized, str) and serialized and hasattr(cache, "deserialize"):
+        try:
+            cache.deserialize(serialized)
+        except Exception as exc:
+            logging.warning("Failed to deserialize session MSAL token cache: %s", exc)
+    return cache
+
+
+def _persist_session_token_cache(msal_app) -> None:
+    """Persist the per-session MSAL token cache back into session_state."""
+    cache = getattr(msal_app, "token_cache", None)
+    if cache is None or not hasattr(cache, "serialize"):
+        return
+    if getattr(cache, "has_state_changed", True):
+        serialized = cache.serialize()
+        if isinstance(serialized, str):
+            st.session_state["_msal_token_cache"] = serialized
+
+
 def get_msal_app():
-    """Initialize the MSAL ConfidentialClientApplication singleton."""
+    """Build a per-session MSAL ConfidentialClientApplication isolated to session_state."""
+    cache = _load_session_token_cache()
     return msal.ConfidentialClientApplication(
-        CLIENT_ID, authority=AUTHORITY, client_credential=CLIENT_SECRET
+        CLIENT_ID,
+        authority=AUTHORITY,
+        client_credential=CLIENT_SECRET,
+        token_cache=cache,
     )
+
+
+get_msal_app.clear = lambda: st.session_state.pop("_msal_token_cache", None)
 
 
 def _clear_auth_session() -> None:
@@ -73,6 +102,8 @@ def _clear_auth_session() -> None:
         clear_groups_cache(user_oid)
     for key in ("auth_token", "token_expires_at", "authenticated",
                 "user_groups", "user_name", "user_email", "user_oid",
+                "home_account_id", "_msal_token_cache", "_groups_overage",
+                "_post_login_query_params",
                 "oauth_state", "oauth_nonce", "_prefs_loaded"):
         st.session_state.pop(key, None)
 
@@ -147,6 +178,42 @@ def _resolve_user_groups(claims: dict, access_token: str) -> list[str]:
     return []
 
 
+def _find_session_account(msal_app):
+    """Look up the current session's MSAL account strictly by home_account_id, oid, or non-empty email.
+
+    Never falls back to accounts[0] when no session identity is present.
+    """
+    home_account_id = st.session_state.get("home_account_id") or ""
+    user_oid = st.session_state.get("user_oid") or ""
+    email = st.session_state.get("user_email") or ""
+
+    if not any((home_account_id, user_oid, email)):
+        return None
+
+    if home_account_id or user_oid:
+        accounts = msal_app.get_accounts()
+        for acc in accounts or []:
+            if not isinstance(acc, dict):
+                continue
+            if home_account_id and acc.get("home_account_id") == home_account_id:
+                return acc
+            if user_oid and (
+                acc.get("local_account_id") == user_oid
+                or str(acc.get("home_account_id", "")).startswith(f"{user_oid}.")
+            ):
+                return acc
+        return None
+
+    accounts = msal_app.get_accounts(username=email)
+    for acc in accounts or []:
+        if isinstance(acc, dict):
+            if (acc.get("username") or "").lower() == email.lower():
+                return acc
+        else:
+            return acc
+    return None
+
+
 def _try_silent_refresh() -> bool:
     """Attempt a silent token refresh using MSAL's cached account.
 
@@ -163,15 +230,25 @@ def _try_silent_refresh() -> bool:
     """
     try:
         msal_app = get_msal_app()
-        email = st.session_state.get("user_email", "")
-        accounts = msal_app.get_accounts(username=email) if email else msal_app.get_accounts()
-        if not accounts:
+        account = _find_session_account(msal_app)
+        if account is None:
             return False
-        result = msal_app.acquire_token_silent(SCOPE, account=accounts[0])
+        result = msal_app.acquire_token_silent(SCOPE, account=account)
         if result and "access_token" in result:
+            _persist_session_token_cache(msal_app)
             st.session_state.auth_token = result
             st.session_state.token_expires_at = time.time() + result.get("expires_in", 3600)
-            logging.info("Silent token refresh succeeded for %s", email)
+            claims = result.get("id_token_claims") or {}
+            oid = (claims.get("oid") if isinstance(claims, dict) else "") or st.session_state.get("user_oid", "")
+            if oid:
+                from src.auth_graph import clear_groups_cache  # noqa: PLC0415
+                clear_groups_cache(oid)
+            if isinstance(claims, dict) and claims:
+                st.session_state.user_groups = _resolve_user_groups(claims, result["access_token"])
+            elif oid and st.session_state.get("_groups_overage"):
+                from src.auth_graph import fetch_member_groups  # noqa: PLC0415
+                st.session_state.user_groups = fetch_member_groups(result["access_token"], oid)
+            logging.info("Silent token refresh succeeded for %s", oid or st.session_state.get("user_email", ""))
             return True
     except Exception as exc:
         logging.warning("Silent token refresh failed: %s", exc)
@@ -280,6 +357,55 @@ def render_signin_page(auth_url: Optional[str] = None, mock: bool = False):
             """, unsafe_allow_html=True)
 
 
+def _validate_id_token_claims(claims: dict, expected_nonce: Optional[str]) -> bool:
+    """Validate nonce, audience, and issuer claims on an OIDC ID token."""
+    if expected_nonce and claims.get("nonce") != expected_nonce:
+        logging.error("OAuth nonce mismatch.")
+        return False
+
+    if "aud" in claims and CLIENT_ID:
+        aud = claims["aud"]
+        valid_aud = (CLIENT_ID in aud) if isinstance(aud, (list, tuple)) else (aud == CLIENT_ID)
+        if not valid_aud:
+            logging.error("OAuth audience mismatch.")
+            return False
+
+    if "iss" in claims and TENANT_ID:
+        iss = str(claims["iss"])
+        allowed_issuers = (
+            f"https://login.microsoftonline.com/{TENANT_ID}/v2.0",
+            f"https://sts.windows.net/{TENANT_ID}/",
+        )
+        if iss not in allowed_issuers:
+            logging.error("OAuth issuer mismatch.")
+            return False
+
+    return True
+
+
+def _capture_deep_link_params(query_params) -> None:
+    """Preserve deep-link query params (e.g. tab, table) across OIDC login redirect."""
+    saved: dict[str, str] = {}
+    for key in ("tab", "table", "q"):
+        try:
+            val = query_params.get(key)
+        except Exception:
+            val = None
+        if isinstance(val, str) and val:
+            saved[key] = val
+    if saved:
+        st.session_state["_post_login_query_params"] = saved
+
+
+def _restore_deep_link_params() -> None:
+    """Restore preserved deep-link query params after OIDC callback."""
+    saved = st.session_state.pop("_post_login_query_params", None)
+    if isinstance(saved, dict):
+        for key, val in saved.items():
+            if isinstance(val, str) and val:
+                st.query_params[key] = val
+
+
 def check_auth():
     """Main authentication gate. Handles OIDC flow and session initialisation.
 
@@ -341,16 +467,27 @@ def check_auth():
 
         if "access_token" in result:
             claims = result.get("id_token_claims", {})
-            if expected_nonce and claims.get("nonce") != expected_nonce:
-                logging.error("OAuth nonce mismatch.")
+            if not _validate_id_token_claims(claims, expected_nonce):
+                _clear_auth_session()
                 st.error(t("auth.signin_failed_security"))
                 st.stop()
 
-            from src.auth_graph import clear_groups_cache  # noqa: PLC0415
+            _persist_session_token_cache(msal_app)
+
+            from src.auth_graph import clear_groups_cache, has_groups_overage  # noqa: PLC0415
             new_oid = claims.get("oid", "")
             if new_oid:
                 clear_groups_cache(new_oid)
 
+            home_account_id = ""
+            if isinstance(result.get("account"), dict):
+                home_account_id = result["account"].get("home_account_id", "")
+            if not home_account_id and new_oid and claims.get("tid"):
+                home_account_id = f"{new_oid}.{claims['tid']}"
+            if home_account_id:
+                st.session_state.home_account_id = home_account_id
+
+            st.session_state._groups_overage  = has_groups_overage(claims)
             st.session_state.auth_token       = result
             st.session_state.token_expires_at = time.time() + result.get("expires_in", 3600)
             st.session_state.authenticated    = True
@@ -358,11 +495,12 @@ def check_auth():
             st.session_state.user_name        = claims.get("name")
             st.session_state.user_email       = (claims.get("email")
                                                   or claims.get("preferred_username", ""))
-            st.session_state.user_oid         = claims.get("oid", "")
+            st.session_state.user_oid         = new_oid
 
             from src.personalization import _sync_prefs_to_session
             _sync_prefs_to_session()
             st.session_state["_prefs_loaded"] = True
+            _restore_deep_link_params()
 
             st.rerun()
         else:
@@ -372,6 +510,7 @@ def check_auth():
             st.stop()
 
     # ── Step 4: no session, no code → show sign-in page ──────────────────────
+    _capture_deep_link_params(query_params)
     if "oauth_state" not in st.session_state:
         st.session_state.oauth_state = secrets.token_urlsafe(16)
     if "oauth_nonce" not in st.session_state:

@@ -151,12 +151,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -c constraints.txt -r requirements.txt
-          pip install pip-audit
+          pip install pip-audit bandit
 
-      # Advisory during showcase/development; switch to false (blocking) before production authorization.
       - name: Run pip-audit
         run: pip-audit --desc
-        continue-on-error: true
+        continue-on-error: false
+
+      - name: Run Bandit SAST scan
+        run: bandit -r src -ll -q
 
   helm-validate:
     name: Validate Helm Chart
@@ -181,6 +183,12 @@ jobs:
           helm template dd-default charts/data-dictionary > /dev/null
           helm template dd-showcase charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml > /dev/null
           helm template dd-prod charts/data-dictionary -f charts/data-dictionary/values-prod.yaml > /dev/null
+          if helm template dd-invalid-ha charts/data-dictionary \
+            --set app.replicas=2 \
+            --set config.userDataBackend=duckdb > /dev/null 2>&1; then
+            echo "ERROR: values.schema.json failed to reject multi-replica DuckDB"
+            exit 1
+          fi
           if helm template dd-invalid charts/data-dictionary \
             --set config.environment=production \
             --set config.features.enableMockAuth=true > /dev/null 2>&1; then

@@ -18,8 +18,9 @@ async def search(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Hybrid keyword search across tables, columns, and glossary terms."""
-    groups = tuple(user.groups)
-    ck = redis_cache.cache_key("api_search", q, groups)
+    groups = redis_cache.normalize_groups(user.groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("api_search", epoch, q, groups)
     if (cached := await redis_cache.get(ck)) is not None:
         return cached
 

@@ -1,6 +1,7 @@
 {
   "nav": {
     "aria_language_selector": "Language selector",
+    "aria_theme_selector": "Theme mode selector",
     "aria_main_navigation": "Main navigation",
     "search": "Search",
     "catalog": "Catalog",
@@ -61,7 +62,16 @@
     "results_count_other": "{count} results",
     "showing_first_50": "Showing first 50 results out of {count}.",
     "view_details_btn": "View details →",
-    "back_to_results_btn": "← Back to results"
+    "back_to_results_btn": "← Back to results",
+    "facet_catalog": "Catalog",
+    "facet_schema": "Schema",
+    "facet_dq_grade": "DQ completeness grade",
+    "facet_all": "All",
+    "page_size": "Page size",
+    "page_indicator": "Page {page} of {total_pages} · showing {start}–{end} of {total}",
+    "prev_page": "← Prev",
+    "next_page": "Next →",
+    "no_filtered_results": "No results match the selected filters."
   },
   "catalog": {
     "eyebrow": "§ Catalog browser",
@@ -144,7 +154,19 @@
     "friendly_name_en_placeholder": "e.g. Daily Sales",
     "friendly_name_fr_placeholder": "e.g. Ventes Quotidiennes",
     "friendly_definition_en_placeholder": "Enter English definition...",
-    "friendly_definition_fr_placeholder": "Enter French definition..."
+    "friendly_definition_fr_placeholder": "Enter French definition...",
+    "edit_table_unified": "Edit table metadata & friendly name",
+    "edit_table_unified_btn": "✎ Edit table & friendly name",
+    "edit_table_unified_help": "Edit description, steward, and bilingual friendly names",
+    "editor_tab_metadata": "Table metadata",
+    "editor_tab_friendly_name": "Friendly name & definition",
+    "validation_metadata_required": "Enter a table description or a data steward email before saving.",
+    "validation_friendly_name_required": "Enter at least one friendly name or definition field before saving.",
+    "validation_max_len": "{field} must be {max_len} characters or fewer (got {actual}).",
+    "validation_invalid_input": "Please review the highlighted fields and try again.",
+    "preview_disabled": "Live data preview is disabled in this environment.",
+    "preview_api_unconfigured": "Live data preview requires TABLE_DATA_API_URL to be configured.",
+    "preview_token_required": "A delegated user token is required to preview live table data."
   },
   "editor": {
     "save": "Save",
@@ -440,6 +462,12 @@
     "fr": "FR",
     "switch_to_en": "Switch to English",
     "switch_to_fr": "Passer en français"
+  },
+  "theme": {
+    "system": "System",
+    "light": "Light",
+    "dark": "Dark",
+    "switch_to": "Switch theme to {mode}"
   },
   "personalization": {
     "tab_notable": "Notable",

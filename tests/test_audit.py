@@ -15,6 +15,7 @@ from src.config import MAX_BUSINESS_NAME_LEN, MAX_DEFINITION_LEN
 def test_save_table_metadata_duckdb_exception():
     """Verify that if DuckDB CHECKPOINT raises an Exception during metadata save, it is handled gracefully."""
     with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._duckdb_available", return_value=True), \
          patch("src.audit._get_write_connection"), \
          patch("src.audit._get_shared_duckdb_connection") as mock_get_shared, \
@@ -76,6 +77,7 @@ def test_save_table_metadata_permission_error():
 def test_save_table_metadata_steward_email_only():
     """Verify that save_table_metadata writes to table_metadata_overrides and enqueues for steward."""
     with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._duckdb_available", return_value=True), \
          patch("src.audit._get_write_connection") as mock_get_write, \
          patch("src.audit._get_shared_duckdb_connection"), \
@@ -347,3 +349,41 @@ def test__validate_business_name_inputs():
     with patch("src.audit.is_power_user", return_value=False):
         with pytest.raises(PermissionError, match="Only power users can save business name overrides."):
             _validate_business_name_inputs("valid name", "valid desc")
+
+
+def test_save_table_metadata_unauthorized_table_raises():
+    """Non-admin power users cannot modify metadata for tables they cannot access."""
+    with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.is_admin", return_value=False), \
+         patch("src.audit.get_authorized_table_names", return_value={"cat.sch.allowed"}), \
+         patch("src.audit.st") as mock_st:
+        mock_st.session_state.get.return_value = ["finance_group"]
+        with pytest.raises(PermissionError, match="Not authorized to update metadata"):
+            save_table_metadata("cat.sch.secret", description="tampered")
+
+
+def test_save_table_metadata_admin_bypasses_table_list_and_bumps_cache_epoch():
+    """Admins can update any table and metadata writes bump the cache epoch."""
+    with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.is_admin", return_value=True), \
+         patch("src.audit._duckdb_available", return_value=False), \
+         patch("src.audit.search_all_metadata"), \
+         patch("src.audit.get_authorized_tables"), \
+         patch("src.audit.bump_cache_epoch") as mock_bump, \
+         patch("src.audit.st"):
+        save_table_metadata("cat.sch.any_table", description="ok")
+    mock_bump.assert_called_once()
+
+
+def test_save_and_approve_business_name_bump_cache_epoch():
+    with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.is_admin", return_value=True), \
+         patch("src.audit._get_old_business_name", return_value=""), \
+         patch("src.audit._upsert_column_override"), \
+         patch("src.audit._duckdb_available", return_value=False), \
+         patch("src.audit.log_audit_event"), \
+         patch("src.audit.search_all_metadata"), \
+         patch("src.audit.bump_cache_epoch") as mock_bump, \
+         patch("src.audit.st"):
+        save_business_name("c.s.t", "col", "Biz Name", "Def")
+    mock_bump.assert_called_once()

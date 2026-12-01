@@ -56,6 +56,7 @@ def _render_navigation_button(table_name: str, full_name: str, key_prefix: str) 
         use_container_width=True, type="secondary",
     ):
         st.query_params["tab"] = "search"
+        st.query_params["table"] = full_name
         st.session_state["dd_search_override"] = table_name
         st.session_state["dd_nav_select"] = full_name
         st.rerun()
@@ -135,7 +136,7 @@ def render_notification_strip() -> None:
     count = len(notifications)
     label = t("notifications.strip_label", count=count)
 
-    with st.expander(f"🔔 {label}", expanded=True):
+    with st.expander(f"{label}", expanded=True):
         for n in notifications:
             tbl = _html.escape(n["table_full_name"])
             summary = _html.escape(n["summary"])
@@ -224,6 +225,7 @@ def render_cms_banner() -> None:
             _tref = post["table_ref"]
             if st.button(t("discovery.explore_button", name=_tref), key=f"cms_nav_{post['post_id']}", help=t("search.view_details_help"), type="secondary"):
                 st.query_params["tab"] = "search"
+                st.query_params["table"] = _tref
                 st.session_state["dd_search_override"] = _tref.split(".")[-1]
                 st.session_state["dd_nav_select"] = _tref
                 st.rerun()
@@ -284,7 +286,7 @@ def render_discovery(groups):
 def _render_notable_tab(groups):
     st.markdown(
         f'<div class="dd-section-header"><span class="dd-eyebrow" '
-        f'style="margin-bottom:0;color:#14110C">{t("personalization.tab_notable")}</span></div>',
+        f'style="margin-bottom:0;color:var(--ink)">{t("personalization.tab_notable")}</span></div>',
         unsafe_allow_html=True,
     )
     primary_group = st.session_state.get("group_filter")
@@ -293,7 +295,7 @@ def _render_notable_tab(groups):
 
     # "none" is the sentinel app.py uses when user_groups is empty
     if not primary_group or primary_group == "none":
-        _render_empty_state("👥", t("discovery.no_groups"))
+        _render_empty_state("--", t("discovery.no_groups"))
         return
 
     if primary_group:
@@ -306,7 +308,7 @@ def _render_notable_tab(groups):
                 for row_dict in recent_tables.to_dict("records"):
                     _render_table_card(row_dict, "notable")
             else:
-                _render_empty_state("✨", t("discovery.no_updates"))
+                _render_empty_state("--", t("discovery.no_updates"))
         except Exception as e:
             logging.error("Error in discovery tab: %s", e)
             st.error(t("discovery.load_error"))
@@ -315,7 +317,7 @@ def _render_notable_tab(groups):
 def _render_bookmarks_tab(groups):
     st.markdown(
         f'<div class="dd-section-header"><span class="dd-eyebrow" '
-        f'style="margin-bottom:0;color:#14110C">{t("personalization.tab_bookmarks")}</span></div>',
+        f'style="margin-bottom:0;color:var(--ink)">{t("personalization.tab_bookmarks")}</span></div>',
         unsafe_allow_html=True,
     )
     bookmarks = st.session_state.get("bookmarks", set())
@@ -347,12 +349,12 @@ def _render_bookmarks_tab(groups):
     col_bookmarks = st.session_state.get("col_bookmarks", set())
     st.markdown(
         f'<div class="dd-section-header" style="margin-top:32px">'
-        f'<span class="dd-eyebrow" style="margin-bottom:0;color:#14110C">'
+        f'<span class="dd-eyebrow" style="margin-bottom:0;color:var(--ink)">'
         f'{t("personalization.bookmarked_columns")}</span></div>',
         unsafe_allow_html=True,
     )
     if not col_bookmarks:
-        _render_empty_state("🔖", t("personalization.no_col_bookmarks"))
+        _render_empty_state("☆", t("personalization.no_col_bookmarks"))
     else:
         _col_bk_auth_fns = (
             get_authorized_table_names(groups)
@@ -386,6 +388,7 @@ def _render_bookmarks_tab(groups):
                     use_container_width=True, type="secondary",
                 ):
                     st.query_params["tab"] = "search"
+                    st.query_params["table"] = _bk_table
                     st.session_state["dd_search_override"] = _bk_tbl_label
                     st.session_state["dd_nav_select"] = _bk_table
                     st.rerun()
@@ -432,7 +435,7 @@ def _get_recommended_tables(authorized_full_names: set, top_n: int = 10) -> list
 def _render_recommended_tab(groups):
     st.markdown(
         f'<div class="dd-section-header"><span class="dd-eyebrow" '
-        f'style="margin-bottom:0;color:#14110C">{t("personalization.recommended_title")}</span></div>',
+        f'style="margin-bottom:0;color:var(--ink)">{t("personalization.recommended_title")}</span></div>',
         unsafe_allow_html=True,
     )
     st.markdown(
@@ -443,11 +446,11 @@ def _render_recommended_tab(groups):
     try:
         authorized_fns = get_authorized_table_names(groups)
         if not authorized_fns:
-            _render_empty_state("💡", t("personalization.recommended_empty"))
+            _render_empty_state("--", t("personalization.recommended_empty"))
             return
         recommended_fns = _get_recommended_tables(authorized_fns)
         if not recommended_fns:
-            _render_empty_state("💡", t("personalization.recommended_empty"))
+            _render_empty_state("--", t("personalization.recommended_empty"))
             return
         all_tables = get_authorized_tables(groups)
         # ⚡ Bolt: Use np.isin with .to_numpy() to skip index alignment overhead
@@ -456,7 +459,7 @@ def _render_recommended_tab(groups):
         rec_df["full_name"] = pd.Categorical(rec_df["full_name"], categories=recommended_fns, ordered=True)
         rec_df = rec_df.sort_values("full_name")
         if rec_df.empty:
-            _render_empty_state("💡", t("personalization.recommended_empty"))
+            _render_empty_state("--", t("personalization.recommended_empty"))
         else:
             # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
             for row_dict in rec_df.to_dict("records"):
@@ -469,21 +472,21 @@ def _render_recommended_tab(groups):
 def _render_recent_tab(groups):
     st.markdown(
         f'<div class="dd-section-header"><span class="dd-eyebrow" '
-        f'style="margin-bottom:0;color:#14110C">{t("personalization.tab_recent")}</span></div>',
+        f'style="margin-bottom:0;color:var(--ink)">{t("personalization.tab_recent")}</span></div>',
         unsafe_allow_html=True,
     )
     recent_views = st.session_state.get("recent_views", [])
     if not recent_views:
-        _render_empty_state("⏱", t("personalization.no_recent"))
+        _render_empty_state("--", t("personalization.no_recent"))
     else:
         try:
             authorized_fns = get_authorized_table_names(groups)
             if not authorized_fns:
-                _render_empty_state("⏱", t("personalization.no_recent"))
+                _render_empty_state("--", t("personalization.no_recent"))
                 return
             valid_recent = [rv for rv in recent_views if rv in authorized_fns]
             if not valid_recent:
-                _render_empty_state("⏱", t("personalization.no_recent"))
+                _render_empty_state("--", t("personalization.no_recent"))
                 return
             all_tables = get_authorized_tables(groups)
             # ⚡ Bolt: Use np.isin with .to_numpy() to skip index alignment overhead
@@ -492,7 +495,7 @@ def _render_recent_tab(groups):
             rv_df["full_name"] = pd.Categorical(rv_df["full_name"], categories=recent_views, ordered=True)
             rv_df = rv_df.sort_values("full_name")
             if rv_df.empty:
-                _render_empty_state("⏱", t("personalization.no_recent"))
+                _render_empty_state("--", t("personalization.no_recent"))
             else:
                 # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
                 for row_dict in rv_df.to_dict("records"):

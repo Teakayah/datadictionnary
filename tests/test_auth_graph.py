@@ -341,3 +341,17 @@ class TestResolveUserGroups:
         assert r.post.call_count == 1
         assert r.get.call_count == 1
         assert any("duplicate @odata.nextLink" in rec.message for rec in caplog.records)
+
+    def test_pagination_aborts_on_untrusted_next_link(self, caplog):
+        from src.auth_graph import fetch_member_groups
+        with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
+            with patch("src.auth_graph.requests") as r:
+                r.post.return_value = _resp(200, {
+                    "value": ["g1"],
+                    "@odata.nextLink": "https://attacker.example.com/steal",
+                })
+                result = fetch_member_groups("secret-token", "user-oid-ssrf")
+
+        assert result == ["g1"]
+        r.get.assert_not_called()
+        assert any("Refusing untrusted @odata.nextLink" in rec.message for rec in caplog.records)

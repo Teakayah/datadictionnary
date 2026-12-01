@@ -26,6 +26,7 @@ import pandas as pd
 import streamlit as st
 
 from src.auth import is_admin
+from src.cache.redis_cache import bump_cache_epoch
 from src.config import (
     CATALOG_CACHE,
     MAX_BUSINESS_NAME_LEN,
@@ -40,6 +41,7 @@ from src.db.duckdb_adapter import (
 )
 from src.db.queries import (
     _get_write_connection,
+    get_authorized_table_names,
     get_authorized_tables,
     get_db_connection,
     run_query,
@@ -152,6 +154,14 @@ def log_audit_event(
         enqueue_sync("AUDIT", None, event, actor_email)
 
 
+def _invalidate_api_cache() -> None:
+    """Bump the Redis cache namespace epoch so API/MCP caches invalidate."""
+    try:
+        bump_cache_epoch()
+    except Exception as exc:
+        log.debug("Failed to bump cache epoch: %s", exc)
+
+
 def save_table_metadata(
     table_full_name: str,
     description: Optional[str] = None,
@@ -169,10 +179,24 @@ def save_table_metadata(
         steward_email (Optional[str], optional): The new steward email to save. Defaults to None.
 
     Raises:
-        PermissionError: If the current user does not have power user privileges.
+        PermissionError: If the current user does not have power user privileges
+            or is not authorized to access ``table_full_name``.
     """
     if not is_power_user():
         raise PermissionError("Only power users can update table metadata.")
+
+    if not is_admin():
+        raw_groups = st.session_state.get("user_groups", ())
+        if isinstance(raw_groups, (list, tuple, set, frozenset)):
+            groups = tuple(raw_groups)
+        elif isinstance(raw_groups, str) and raw_groups:
+            groups = (raw_groups,)
+        else:
+            groups = ()
+        if table_full_name not in get_authorized_table_names(groups):
+            raise PermissionError(
+                f"Not authorized to update metadata for table '{table_full_name}'."
+            )
 
     user_name = st.session_state.get("user_name", "unknown")
 
@@ -210,6 +234,7 @@ def save_table_metadata(
 
     search_all_metadata.clear()
     get_authorized_tables.clear()
+    _invalidate_api_cache()
 
 
 # ── Column business-name override storage ────────────────────────────────────
@@ -439,6 +464,7 @@ def save_business_name(
         old_value, business_name,
     )
     search_all_metadata.clear()
+    _invalidate_api_cache()
 
 
 def approve_business_name(table_full_name: str, column_name: str) -> None:
@@ -459,6 +485,7 @@ def approve_business_name(table_full_name: str, column_name: str) -> None:
         enqueue_column_sync(table_full_name, column_name, item.get("definition", ""), user_name)
     _checkpoint_user_data()
     search_all_metadata.clear()
+    _invalidate_api_cache()
 
 
 def reject_business_name(table_full_name: str, column_name: str) -> None:
@@ -467,6 +494,7 @@ def reject_business_name(table_full_name: str, column_name: str) -> None:
         raise PermissionError("Only admins can reject metadata changes.")
     _reject_column_override(table_full_name, column_name)
     search_all_metadata.clear()
+    _invalidate_api_cache()
 
 
 # ── Table-level friendly-name overrides (bilingual, admin-approved) ──────────
@@ -696,6 +724,7 @@ def save_table_business_name(
         old_value, new_value,
     )
     search_all_metadata.clear()
+    _invalidate_api_cache()
 
 
 def approve_table_business_name(table_full_name: str) -> None:
@@ -722,6 +751,7 @@ def approve_table_business_name(table_full_name: str) -> None:
         )
         _checkpoint_user_data()
     search_all_metadata.clear()
+    _invalidate_api_cache()
 
 
 def reject_table_business_name(table_full_name: str) -> None:
@@ -730,6 +760,7 @@ def reject_table_business_name(table_full_name: str) -> None:
         raise PermissionError("Only admins can reject metadata changes.")
     _reject_table_business_name_override(table_full_name)
     search_all_metadata.clear()
+    _invalidate_api_cache()
 
 
 def get_table_steward(table_full_name: str) -> str:

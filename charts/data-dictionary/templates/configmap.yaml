@@ -15,6 +15,7 @@ data:
   ENABLE_SEMANTIC_SEARCH: {{ ternary "true" "false" .Values.config.features.enableSemanticSearch | quote }}
   SYNC_HEALTHZ_PORT: {{ .Values.config.syncHealthzPort | quote }}
   REDIRECT_URI: {{ .Values.config.redirectUri | quote }}
+  USER_DATA_BACKEND: {{ .Values.userDataBackend | default .Values.config.userDataBackend | default "duckdb" | quote }}
   DUCKDB_PATH: {{ .Values.config.duckdbPath | quote }}
   {{- if .Values.config.features.databricksEmbeddingEndpoint }}
   DATABRICKS_EMBEDDING_ENDPOINT: {{ .Values.config.features.databricksEmbeddingEndpoint | quote }}
@@ -22,6 +23,9 @@ data:
   {{- $redisUrl := include "data-dictionary.redisUrl" . }}
   {{- if $redisUrl }}
   REDIS_URL: {{ $redisUrl | quote }}
+  {{- end }}
+  {{- if and .Values.redis.enabled .Values.redis.tls .Values.redis.tls.enabled .Values.redis.tls.caFilename }}
+  REDIS_TLS_CA_FILE: {{ printf "/etc/redis/tls/%s" .Values.redis.tls.caFilename | quote }}
   {{- end }}
   {{- if .Values.config.allowedOrigins }}
   ALLOWED_ORIGINS: {{ .Values.config.allowedOrigins | quote }}

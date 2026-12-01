@@ -70,3 +70,22 @@ def test_production_environment_header():
 
             with patch.dict(os.environ, restore_env):
                 importlib.reload(src.api.main)
+
+
+def test_allowed_origins_empty_outside_development():
+    original_env = os.environ.get("ENVIRONMENT")
+    original_origins = os.environ.get("ALLOWED_ORIGINS")
+    try:
+        with patch.dict(os.environ, {"ENVIRONMENT": "production", "ALLOWED_ORIGINS": ""}):
+            import src.api.main
+            importlib.reload(src.api.main)
+            assert src.api.main.ALLOWED_ORIGINS == []
+    finally:
+        restore = {"ENVIRONMENT": original_env or "development"}
+        if original_origins is not None:
+            restore["ALLOWED_ORIGINS"] = original_origins
+        else:
+            os.environ.pop("ALLOWED_ORIGINS", None)
+        with patch.dict(os.environ, restore):
+            import src.api.main
+            importlib.reload(src.api.main)

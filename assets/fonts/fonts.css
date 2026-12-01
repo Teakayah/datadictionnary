@@ -1,0 +1,10 @@
+/* Local air-gapped font stack — eliminates external Google Fonts CDN requests.
+ * When local WOFF2 files (Fraunces, Manrope, JetBrains Mono) are bundled in
+ * assets/fonts/, declare @font-face rules here; otherwise clean system stacks
+ * preserve editorial serif / geometric sans / monospace hierarchy offline.
+ */
+:root {
+    --font-display: "Fraunces", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, Cambria, "Times New Roman", Times, serif;
+    --font-sans:    "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, system-ui, sans-serif;
+    --font-mono:    "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}

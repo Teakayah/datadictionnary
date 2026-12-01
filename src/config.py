@@ -38,6 +38,23 @@ _DEFAULT_USER_DATA_PATH = (
 ) if DUCKDB_PATH else ""
 USER_DATA_PATH = os.getenv("DUCKDB_USER_DATA_PATH") or _DEFAULT_USER_DATA_PATH
 
+# ── Mutable user_data storage backend (DuckDB vs PostgreSQL HA) ──────────────
+USER_DATA_BACKEND = os.getenv("USER_DATA_BACKEND", "duckdb").strip().lower()
+POSTGRES_DSN = os.getenv("POSTGRES_DSN", "")
+
+
+def get_user_data_backend() -> str:
+    """Return the active mutable user_data backend ('duckdb' or 'postgres')."""
+    backend = os.getenv("USER_DATA_BACKEND", USER_DATA_BACKEND).strip().lower() or "duckdb"
+    if backend not in ("duckdb", "postgres"):
+        raise ValueError(f"Unsupported USER_DATA_BACKEND: {backend!r} (expected 'duckdb' or 'postgres')")
+    return backend
+
+
+def get_postgres_dsn() -> str:
+    """Return the PostgreSQL connection DSN from environment."""
+    return os.getenv("POSTGRES_DSN", POSTGRES_DSN).strip()
+
 # ── Pipelines feature gate ───────────────────────────────────────────────────
 # Disabled by default: the Pipelines tab needs 3 service-principal credentials
 # that a baseline deploy shouldn't require. Read at call time so tests can

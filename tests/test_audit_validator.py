@@ -8,6 +8,7 @@ from src.config import MAX_BUSINESS_NAME_LEN, MAX_DEFINITION_LEN
 def test_save_table_metadata_duckdb_exception():
     """Verify that if DuckDB CHECKPOINT raises an Exception during metadata save, it is handled gracefully."""
     with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._duckdb_available", return_value=True), \
          patch("src.audit._get_write_connection"), \
          patch("src.audit._get_shared_duckdb_connection") as mock_get_shared, \
@@ -69,6 +70,7 @@ def test_save_table_metadata_permission_error():
 def test_save_table_metadata_steward_email_only():
     """Verify that save_table_metadata writes to table_metadata_overrides and enqueues for steward."""
     with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._duckdb_available", return_value=True), \
          patch("src.audit._get_write_connection") as mock_get_write, \
          patch("src.audit._get_shared_duckdb_connection"), \

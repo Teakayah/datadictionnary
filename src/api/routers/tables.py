@@ -39,8 +39,9 @@ def _normalize_table_summary_row(row: dict) -> dict:
 @router.get("", response_model=list[TableSummary])
 async def list_tables(user: AuthenticatedUser = Depends(get_current_user)):
     """List all tables the caller is authorized to access."""
-    groups = tuple(user.groups)
-    ck = redis_cache.cache_key("api_tables", groups)
+    groups = redis_cache.normalize_groups(user.groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("api_tables", epoch, groups)
     if (cached := await redis_cache.get(ck)) is not None:
         return cached
 
@@ -63,8 +64,9 @@ async def get_table(
 ):
     """Return column and table metadata for a specific table (404 if not found or access denied)."""
     full_name = f"{catalog}.{schema}.{table}"
-    groups = tuple(user.groups)
-    ck = redis_cache.cache_key("api_table_detail", full_name, groups)
+    groups = redis_cache.normalize_groups(user.groups)
+    epoch = await redis_cache.get_cache_epoch()
+    ck = redis_cache.cache_key("api_table_detail", epoch, full_name, groups)
     if (cached := await redis_cache.get(ck)) is not None:
         return cached
 

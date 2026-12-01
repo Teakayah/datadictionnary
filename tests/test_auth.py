@@ -434,13 +434,76 @@ class TestTrySilentRefresh:
         mock_get_msal.return_value = mock_msal_app
         mock_msal_app.get_accounts.return_value = []
 
-        session = MockSessionState({})
+        session = MockSessionState({"user_oid": "oid-1"})
         monkeypatch.setattr("src.auth.st.session_state", session)
 
         result = _try_silent_refresh()
 
         assert result is False
         mock_msal_app.get_accounts.assert_called_once_with()
+        mock_msal_app.acquire_token_silent.assert_not_called()
+
+    @patch("src.auth.get_msal_app")
+    def test_empty_identity_never_falls_back_to_accounts_zero(self, mock_get_msal, monkeypatch):
+        from src.auth import _try_silent_refresh
+
+        mock_msal_app = MagicMock()
+        mock_get_msal.return_value = mock_msal_app
+        mock_msal_app.get_accounts.return_value = [{"home_account_id": "other.tid", "username": "other@test.com"}]
+
+        session = MockSessionState({})
+        monkeypatch.setattr("src.auth.st.session_state", session)
+
+        assert _try_silent_refresh() is False
+        mock_msal_app.get_accounts.assert_not_called()
+        mock_msal_app.acquire_token_silent.assert_not_called()
+
+    @patch("src.auth_graph.clear_groups_cache")
+    @patch("src.auth._resolve_user_groups", return_value=["new_grp"])
+    @patch("src.auth.get_msal_app")
+    def test_refresh_matches_strictly_by_home_account_id_and_reresolves_groups(
+        self, mock_get_msal, mock_resolve, mock_clear_cache, monkeypatch
+    ):
+        from src.auth import _try_silent_refresh
+
+        wrong_acc = {"home_account_id": "wrong.tid", "local_account_id": "wrong", "username": "wrong@test.com"}
+        right_acc = {"home_account_id": "oid-1.tid", "local_account_id": "oid-1", "username": "u@test.com"}
+        mock_msal_app = MagicMock()
+        mock_get_msal.return_value = mock_msal_app
+        mock_msal_app.get_accounts.return_value = [wrong_acc, right_acc]
+        mock_msal_app.acquire_token_silent.return_value = {
+            "access_token": "fresh",
+            "expires_in": 3600,
+            "id_token_claims": {"oid": "oid-1", "groups": ["new_grp"]},
+        }
+
+        session = MockSessionState({
+            "home_account_id": "oid-1.tid",
+            "user_oid": "oid-1",
+            "user_groups": ["old_grp"],
+        })
+        monkeypatch.setattr("src.auth.st.session_state", session)
+
+        assert _try_silent_refresh() is True
+        mock_msal_app.acquire_token_silent.assert_called_once()
+        assert mock_msal_app.acquire_token_silent.call_args.kwargs["account"] == right_acc
+        mock_clear_cache.assert_called_once_with("oid-1")
+        mock_resolve.assert_called_once()
+        assert session["user_groups"] == ["new_grp"]
+
+    @patch("src.auth.get_msal_app")
+    def test_refresh_unmatched_oid_returns_false(self, mock_get_msal, monkeypatch):
+        from src.auth import _try_silent_refresh
+
+        mock_msal_app = MagicMock()
+        mock_get_msal.return_value = mock_msal_app
+        mock_msal_app.get_accounts.return_value = [
+            {"home_account_id": "other-oid.tid", "local_account_id": "other-oid"}
+        ]
+        session = MockSessionState({"user_oid": "my-oid"})
+        monkeypatch.setattr("src.auth.st.session_state", session)
+
+        assert _try_silent_refresh() is False
         mock_msal_app.acquire_token_silent.assert_not_called()
 
     @patch("src.auth.get_msal_app")
@@ -699,3 +762,131 @@ class TestDemoPersonasAlignment:
             if key != "admin":
                 assert f"{key}_group" in persona["groups"]
         assert "mock_admin_group" in DEMO_PERSONAS["admin"]["groups"]
+
+
+class TestSessionMsalIsolationAndDeepLinks:
+    def test_get_msal_app_uses_per_session_token_cache(self, monkeypatch):
+        from src.auth import get_msal_app, _persist_session_token_cache
+
+        fake_caches = []
+
+        class _FakeCache:
+            def __init__(self):
+                self.data = ""
+                self.has_state_changed = True
+                fake_caches.append(self)
+
+            def deserialize(self, raw):
+                self.data = raw
+
+            def serialize(self):
+                return self.data or '{"AccessToken": {"user": "1"}}'
+
+        monkeypatch.setattr("src.auth.msal.SerializableTokenCache", _FakeCache)
+        monkeypatch.setattr("src.auth.msal.ConfidentialClientApplication", lambda *a, **kw: MagicMock(token_cache=kw["token_cache"]))
+
+        s1 = MockSessionState({"_msal_token_cache": '{"user": "A"}'})
+        monkeypatch.setattr("src.auth.st.session_state", s1)
+        app1 = get_msal_app()
+        assert app1.token_cache.data == '{"user": "A"}'
+
+        s2 = MockSessionState({})
+        monkeypatch.setattr("src.auth.st.session_state", s2)
+        app2 = get_msal_app()
+        assert app2.token_cache.data == ""
+        _persist_session_token_cache(app2)
+        assert s2["_msal_token_cache"] == '{"AccessToken": {"user": "1"}}'
+        assert s1["_msal_token_cache"] == '{"user": "A"}'
+
+    def test_sign_out_clears_msal_cache_and_identity(self, monkeypatch):
+        from src.auth import sign_out
+
+        session = MockSessionState({
+            "_msal_token_cache": '{"AccessToken": {}}',
+            "home_account_id": "oid.tid",
+            "user_oid": "oid",
+            "authenticated": True,
+        })
+        qp = MagicMock()
+        monkeypatch.setattr("src.auth.st.session_state", session)
+        monkeypatch.setattr("src.auth.st.query_params", qp)
+        with patch("src.auth_graph.clear_groups_cache"):
+            sign_out()
+
+        assert "_msal_token_cache" not in session
+        assert "home_account_id" not in session
+        assert "authenticated" not in session
+        qp.clear.assert_called_once()
+
+    @patch("src.auth.render_footer")
+    @patch("src.auth.render_signin_page")
+    @patch("src.auth.get_msal_app")
+    def test_deep_link_captured_before_redirect_and_restored_on_callback(
+        self, mock_get_msal, mock_signin, mock_footer, monkeypatch
+    ):
+        from src.auth import check_auth
+
+        session = MockSessionState({})
+        monkeypatch.setattr("src.auth.st.session_state", session)
+
+        # Step 4: unauthenticated visit with ?tab=catalog&table=cat.sch.tbl
+        qp = {"tab": "catalog", "table": "cat.sch.tbl"}
+        monkeypatch.setattr("src.auth.st.query_params", qp)
+        mock_msal_app = MagicMock()
+        mock_msal_app.get_authorization_request_url.return_value = "https://login.example.com"
+        mock_get_msal.return_value = mock_msal_app
+
+        def _stop():
+            raise RuntimeError("stopped")
+
+        monkeypatch.setattr("src.auth.st.stop", _stop)
+        with pytest.raises(RuntimeError, match="stopped"):
+            check_auth()
+
+        assert session["_post_login_query_params"] == {"tab": "catalog", "table": "cat.sch.tbl"}
+
+        # Step 3: OIDC callback returns with ?code=...&state=...
+        qp_callback = {"code": "abc", "state": session["oauth_state"]}
+        monkeypatch.setattr("src.auth.st.query_params", qp_callback)
+
+        def _rerun():
+            raise RuntimeError("rerun")
+
+        monkeypatch.setattr("src.auth.st.rerun", _rerun)
+        mock_msal_app.acquire_token_by_authorization_code.return_value = {
+            "access_token": "tok",
+            "expires_in": 3600,
+            "id_token_claims": {
+                "nonce": session["oauth_nonce"],
+                "oid": "u-oid",
+                "tid": "u-tid",
+                "groups": ["g1"],
+            },
+        }
+        with patch("src.auth_graph.clear_groups_cache"), \
+             patch("src.personalization._sync_prefs_to_session"):
+            with pytest.raises(RuntimeError, match="rerun"):
+                check_auth()
+
+        assert qp_callback == {"tab": "catalog", "table": "cat.sch.tbl"}
+        assert "_post_login_query_params" not in session
+        assert session["home_account_id"] == "u-oid.u-tid"
+
+    def test_validate_id_token_claims_rejects_bad_audience_and_issuer(self, monkeypatch):
+        from src.auth import _validate_id_token_claims
+
+        monkeypatch.setattr("src.auth.CLIENT_ID", "expected-client")
+        monkeypatch.setattr("src.auth.TENANT_ID", "expected-tenant")
+
+        assert _validate_id_token_claims(
+            {"nonce": "n", "aud": "wrong-client", "iss": "https://login.microsoftonline.com/expected-tenant/v2.0"},
+            "n",
+        ) is False
+        assert _validate_id_token_claims(
+            {"nonce": "n", "aud": "expected-client", "iss": "https://login.microsoftonline.com/other-tenant/v2.0"},
+            "n",
+        ) is False
+        assert _validate_id_token_claims(
+            {"nonce": "n", "aud": "expected-client", "iss": "https://login.microsoftonline.com/expected-tenant/v2.0"},
+            "n",
+        ) is True

@@ -966,7 +966,7 @@ def test_render_data_sample():
 
     # Test Authorized (Demo Mode)
     at = AppTest.from_function(render_sample)
-    with patch("src.ui.cards.detail.get_authorized_table_names", return_value=["main.public.test"]):
+    with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.public.test"}):
         with patch("src.ui.cards.detail.is_demo_mode", return_value=True):
             at.run()
             assert not at.exception
@@ -974,7 +974,7 @@ def test_render_data_sample():
 
     # Test Unauthorized
     at = AppTest.from_function(render_sample)
-    with patch("src.ui.cards.detail.get_authorized_table_names", return_value=[]):
+    with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value=set()):
         at.run()
         assert not at.exception
         assert len(at.error) > 0

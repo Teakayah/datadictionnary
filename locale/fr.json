@@ -1,6 +1,7 @@
 {
   "nav": {
     "aria_language_selector": "Sélecteur de langue",
+    "aria_theme_selector": "Sélecteur de thème",
     "aria_main_navigation": "Navigation principale",
     "search": "Recherche",
     "catalog": "Catalogue",
@@ -61,7 +62,16 @@
     "results_count_other": "{count} résultats",
     "showing_first_50": "Affichage des 50 premiers résultats sur {count}.",
     "view_details_btn": "Voir les détails →",
-    "back_to_results_btn": "← Retour aux résultats"
+    "back_to_results_btn": "← Retour aux résultats",
+    "facet_catalog": "Catalogue",
+    "facet_schema": "Schéma",
+    "facet_dq_grade": "Note d'exhaustivité DQ",
+    "facet_all": "Tous",
+    "page_size": "Taille de page",
+    "page_indicator": "Page {page} sur {total_pages} · affichage {start}–{end} sur {total}",
+    "prev_page": "← Préc.",
+    "next_page": "Suiv. →",
+    "no_filtered_results": "Aucun résultat ne correspond aux filtres sélectionnés."
   },
   "catalog": {
     "eyebrow": "§ Navigateur de catalogue",
@@ -144,7 +154,19 @@
     "friendly_name_en_placeholder": "ex. Daily Sales",
     "friendly_name_fr_placeholder": "ex. Ventes Quotidiennes",
     "friendly_definition_en_placeholder": "Entrez la définition en anglais...",
-    "friendly_definition_fr_placeholder": "Entrez la définition en français..."
+    "friendly_definition_fr_placeholder": "Entrez la définition en français...",
+    "edit_table_unified": "Modifier les métadonnées et le nom usuel",
+    "edit_table_unified_btn": "✎ Modifier la table et le nom usuel",
+    "edit_table_unified_help": "Modifier la description, le responsable et les noms usuels bilingues",
+    "editor_tab_metadata": "Métadonnées de la table",
+    "editor_tab_friendly_name": "Nom usuel et définition",
+    "validation_metadata_required": "Saisissez une description de table ou un courriel de responsable avant d'enregistrer.",
+    "validation_friendly_name_required": "Saisissez au moins un nom usuel ou une définition avant d'enregistrer.",
+    "validation_max_len": "{field} doit contenir au plus {max_len} caractères ({actual} reçus).",
+    "validation_invalid_input": "Veuillez vérifier les champs indiqués et réessayer.",
+    "preview_disabled": "L'aperçu des données en direct est désactivé dans cet environnement.",
+    "preview_api_unconfigured": "L'aperçu des données en direct nécessite la configuration de TABLE_DATA_API_URL.",
+    "preview_token_required": "Un jeton utilisateur délégué est requis pour afficher l'aperçu des données en direct."
   },
   "editor": {
     "save": "Enregistrer",
@@ -440,6 +462,12 @@
     "fr": "FR",
     "switch_to_en": "Switch to English",
     "switch_to_fr": "Passer en français"
+  },
+  "theme": {
+    "system": "Système",
+    "light": "Clair",
+    "dark": "Sombre",
+    "switch_to": "Passer au thème {mode}"
   },
   "personalization": {
     "tab_notable": "Nouveautés",

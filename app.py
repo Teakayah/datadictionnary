@@ -180,6 +180,8 @@ if _prev_tab is not None and _prev_tab != current_tab:
     st.session_state.pop("dd_col_edit_mode", None)
     for k in [k for k in st.session_state if str(k).startswith("dd_comment_open_")]:
         del st.session_state[k]
+    if current_tab != "search":
+        st.query_params.pop("table", None)
 st.session_state["_dd_current_tab"] = current_tab
 
 if current_tab == "search":

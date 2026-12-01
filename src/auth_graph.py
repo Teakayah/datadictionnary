@@ -125,6 +125,9 @@ def _call_get_member_objects(access_token: str) -> list[str]:
     page_count = 0
 
     while next_url and next_url != "None":
+        if not next_url.startswith("https://graph.microsoft.com/"):
+            log.warning("Refusing untrusted @odata.nextLink URL: %s", next_url)
+            break
         page_count += 1
         # so a buggy server can't loop us forever
         if page_count > 100:

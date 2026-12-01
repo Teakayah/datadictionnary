@@ -1,6 +1,8 @@
 import os
 import sys
+import json
 import concurrent.futures
+from pathlib import Path
 from databricks.sdk import WorkspaceClient
 from databricks import sql
 from dotenv import load_dotenv
@@ -162,6 +164,217 @@ def setup_cache_tables():
                     privilege    STRING
                 )
             """)
+
+            cursor.execute(f"""
+                CREATE TABLE IF NOT EXISTS {CATALOG_CACHE}.{SCHEMA_CACHE}.principal_mappings (
+                    entra_oid      STRING,
+                    uc_principal   STRING,
+                    principal_type STRING
+                )
+            """)
+
+
+def _parse_principal_map_payload(payload: object) -> list[dict[str, str]]:
+    """Normalize JSON mapping structures into principal_mappings rows."""
+    rows: list[dict[str, str]] = []
+    if isinstance(payload, dict):
+        for uc_principal, target in payload.items():
+            uc_name = str(uc_principal or "").strip()
+            if not uc_name:
+                continue
+            if isinstance(target, dict):
+                oid = str(target.get("entra_oid") or "").strip()
+                ptype = str(target.get("principal_type") or "group").strip() or "group"
+            else:
+                oid = str(target or "").strip()
+                ptype = "group"
+            if oid:
+                rows.append({"entra_oid": oid, "uc_principal": uc_name, "principal_type": ptype})
+    elif isinstance(payload, list):
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            oid = str(entry.get("entra_oid") or "").strip()
+            uc_name = str(entry.get("uc_principal") or "").strip()
+            ptype = str(entry.get("principal_type") or "group").strip() or "group"
+            if oid and uc_name:
+                rows.append({"entra_oid": oid, "uc_principal": uc_name, "principal_type": ptype})
+    else:
+        raise ValueError("Principal mapping JSON must be an object or array of mapping objects.")
+    return rows
+
+
+def load_principal_mappings() -> list[dict[str, str]]:
+    """Load UC-principal-to-Entra-OID mappings from file and/or inline JSON env."""
+    merged: dict[tuple[str, str], dict[str, str]] = {}
+
+    map_path = os.getenv("ENTRA_UC_PRINCIPAL_MAP_PATH", "").strip()
+    if map_path:
+        raw_text = Path(map_path).read_text(encoding="utf-8")
+        for row in _parse_principal_map_payload(json.loads(raw_text)):
+            merged[(row["uc_principal"].lower(), row["entra_oid"])] = row
+
+    map_json = os.getenv("ENTRA_UC_PRINCIPAL_MAP_JSON", "").strip()
+    if map_json:
+        for row in _parse_principal_map_payload(json.loads(map_json)):
+            merged[(row["uc_principal"].lower(), row["entra_oid"])] = row
+
+    return list(merged.values())
+
+
+def _build_principal_resolver(
+    principal_mappings: list[dict[str, str]] | None,
+    allow_account_users: bool,
+):
+    uc_to_oids: dict[str, list[str]] = {}
+    for entry in principal_mappings or []:
+        uc_name = str(entry.get("uc_principal") or "").strip().lower()
+        oid = str(entry.get("entra_oid") or "").strip()
+        if uc_name and oid:
+            uc_to_oids.setdefault(uc_name, []).append(oid)
+
+    def _resolve(principal: str | None) -> list[str]:
+        p = str(principal or "").strip()
+        if not p:
+            return []
+        if p.lower() in ("account users", "all account users"):
+            if not allow_account_users:
+                return []
+            return uc_to_oids.get(p.lower()) or ["SELECT_ALL_USERS"]
+        mapped = uc_to_oids.get(p.lower())
+        return list(dict.fromkeys(mapped)) if mapped else [p]
+
+    return _resolve
+
+
+def reconcile_namespace_permissions(
+    namespace_grants: list[dict],
+    principal_mappings: list[dict[str, str]] | None = None,
+    allow_account_users: bool | None = None,
+) -> list[dict]:
+    """Map UC principals in namespace_permissions_cache to Entra OIDs and gate account users."""
+    if allow_account_users is None:
+        allow_account_users = os.getenv("ALLOW_UC_ACCOUNT_USERS_GRANT", "false").lower() == "true"
+    resolve = _build_principal_resolver(principal_mappings, allow_account_users)
+
+    reconciled: list[dict] = []
+    seen: set[tuple[str, str | None, str, str]] = set()
+    for row in namespace_grants or []:
+        cat = row.get("catalog_name")
+        sch = row.get("schema_name")
+        priv = str(row.get("privilege") or "").strip()
+        for target_principal in resolve(row.get("principal")):
+            key = (str(cat), sch if sch is not None else None, target_principal, priv)
+            if key not in seen:
+                seen.add(key)
+                reconciled.append({
+                    "catalog_name": cat,
+                    "schema_name": sch,
+                    "principal": target_principal,
+                    "privilege": priv,
+                })
+    return reconciled
+
+
+def reconcile_permissions(
+    table_grants: list[dict],
+    namespace_grants: list[dict],
+    tables_data: list[dict],
+    principal_mappings: list[dict[str, str]] | None = None,
+    allow_account_users: bool | None = None,
+) -> list[dict[str, str]]:
+    """Reconcile explicit and inherited catalog/schema/table UC grants into Entra OID rows.
+
+    Preserves explicit ``privilege`` values (e.g. ``SELECT`` vs ``BROWSE``) on both
+    direct and inherited grants. Gates broad built-in groups (``account users``)
+    behind ``ALLOW_UC_ACCOUNT_USERS_GRANT=false`` by default.
+    """
+    if allow_account_users is None:
+        allow_account_users = os.getenv("ALLOW_UC_ACCOUNT_USERS_GRANT", "false").lower() == "true"
+    resolve = _build_principal_resolver(principal_mappings, allow_account_users)
+
+    tables_by_catalog: dict[str, list[str]] = {}
+    tables_by_schema: dict[tuple[str, str], list[str]] = {}
+    for tbl in tables_data or []:
+        fn = tbl.get("full_name")
+        cat = tbl.get("catalog_name")
+        sch = tbl.get("schema_name")
+        if fn and cat:
+            tables_by_catalog.setdefault(cat, []).append(fn)
+            if sch:
+                tables_by_schema.setdefault((cat, sch), []).append(fn)
+
+    use_catalog: set[tuple[str, str]] = set()
+    use_schema: set[tuple[str, str, str]] = set()
+    catalog_all: set[tuple[str, str]] = set()
+    catalog_inherited: list[tuple[str, str, str]] = []   # (catalog, principal, privilege)
+    schema_inherited: list[tuple[str, str, str, str]] = []  # (catalog, schema, principal, privilege)
+
+    for row in namespace_grants or []:
+        cat = row.get("catalog_name")
+        sch = row.get("schema_name")
+        priv = str(row.get("privilege") or "").strip().upper()
+        if not cat or not priv:
+            continue
+        for principal in resolve(row.get("principal")):
+            if sch is None:
+                if priv in ("USE CATALOG", "ALL PRIVILEGES"):
+                    use_catalog.add((cat, principal))
+                if priv == "ALL PRIVILEGES":
+                    catalog_all.add((cat, principal))
+                    catalog_inherited.append((cat, principal, "SELECT"))
+                elif priv in ("SELECT", "BROWSE"):
+                    catalog_inherited.append((cat, principal, priv))
+            else:
+                if priv in ("USE SCHEMA", "ALL PRIVILEGES"):
+                    use_schema.add((cat, sch, principal))
+                if priv == "ALL PRIVILEGES":
+                    schema_inherited.append((cat, sch, principal, "SELECT"))
+                elif priv in ("SELECT", "BROWSE"):
+                    schema_inherited.append((cat, sch, principal, priv))
+
+    reconciled: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _add(fn: str, principal: str, priv: str) -> None:
+        key = (fn, principal, priv)
+        if key not in seen:
+            seen.add(key)
+            reconciled.append({
+                "table_full_name": fn,
+                "principal": principal,
+                "privilege": priv,
+            })
+
+    # 1. Explicit table grants (preserve exact privilege: SELECT, BROWSE, MODIFY, etc.)
+    for row in table_grants or []:
+        fn = row.get("table_full_name")
+        priv = str(row.get("privilege") or "").strip()
+        if not fn or not priv:
+            continue
+        for principal in resolve(row.get("principal")):
+            _add(fn, principal, priv)
+
+    # 2. Inherited catalog-level grants (requires USE CATALOG + USE SCHEMA or ALL PRIVILEGES on catalog)
+    for cat, principal, priv in catalog_inherited:
+        if (cat, principal) not in use_catalog:
+            continue
+        for fn in tables_by_catalog.get(cat, ()):
+            parts = fn.split(".", 2)
+            sch = parts[1] if len(parts) == 3 else ""
+            if (cat, principal) in catalog_all or (cat, sch, principal) in use_schema:
+                _add(fn, principal, priv)
+
+    # 3. Inherited schema-level grants (requires USE CATALOG on catalog + USE SCHEMA / ALL PRIVILEGES on schema)
+    for cat, sch, principal, priv in schema_inherited:
+        if (cat, principal) not in use_catalog:
+            continue
+        if (cat, sch, principal) not in use_schema:
+            continue
+        for fn in tables_by_schema.get((cat, sch), ()):
+            _add(fn, principal, priv)
+
+    return reconciled
 
 def push_business_name_overrides():
     """Write column business name overrides back to Unity Catalog as column comments."""
@@ -395,11 +608,11 @@ def sync():
                 SELECT catalog_name, CAST(NULL AS STRING) AS schema_name,
                        grantee AS principal, privilege_type AS privilege
                 FROM system.information_schema.catalog_privileges
-                WHERE privilege_type IN ('USE CATALOG', 'USE SCHEMA', 'ALL PRIVILEGES')
+                WHERE privilege_type IN ('USE CATALOG', 'USE SCHEMA', 'SELECT', 'BROWSE', 'ALL PRIVILEGES')
                 UNION
                 SELECT catalog_name, schema_name, grantee, privilege_type
                 FROM system.information_schema.schema_privileges
-                WHERE privilege_type IN ('USE SCHEMA', 'ALL PRIVILEGES')
+                WHERE privilege_type IN ('USE SCHEMA', 'SELECT', 'BROWSE', 'ALL PRIVILEGES')
                 UNION
                 SELECT catalog_name, CAST(NULL AS STRING), catalog_owner, 'USE CATALOG'
                 FROM system.information_schema.catalogs
@@ -411,6 +624,23 @@ def sync():
             namespace_permissions_data = grants.where(grants.notna(), None).to_dict("records")
     except Exception as e:
         print(f"    Could not fetch catalog and schema grants. Health will omit affected schemas: {e}")
+
+    principal_mappings_data = []
+    try:
+        principal_mappings_data = load_principal_mappings()
+    except Exception as e:
+        print(f"    Could not load principal mappings: {e}")
+
+    permissions_data = reconcile_permissions(
+        permissions_data,
+        namespace_permissions_data,
+        tables_data,
+        principal_mappings=principal_mappings_data,
+    )
+    namespace_permissions_data = reconcile_namespace_permissions(
+        namespace_permissions_data,
+        principal_mappings=principal_mappings_data,
+    )
 
     print("🔗 Fetching lineage...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
@@ -495,6 +725,7 @@ def sync():
             cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.object_tags")
             cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache")
             cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_embedding_cache")
+            cursor.execute(f"TRUNCATE TABLE {CATALOG_CACHE}.{SCHEMA_CACHE}.principal_mappings")
 
             if tables_data:
                 cursor.executemany(
@@ -541,6 +772,12 @@ def sync():
                     "VALUES (%(catalog_name)s, %(schema_name)s, %(principal)s, %(privilege)s)",
                     namespace_permissions_data,
                 )
+            if principal_mappings_data:
+                cursor.executemany(
+                    f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.principal_mappings "
+                    "VALUES (%(entra_oid)s, %(uc_principal)s, %(principal_type)s)",
+                    principal_mappings_data,
+                )
 
     # Fetch audit_log for DuckDB export (rebuild from Databricks each sync)
     audit_log_data = []
@@ -559,6 +796,7 @@ def sync():
         tables_data, columns_data, permissions_data, lineage_data, tags_data,
         data_quality_data, audit_log_data, embeddings_data,
         namespace_permissions_data=namespace_permissions_data,
+        principal_mappings_data=principal_mappings_data,
     )
 
 
@@ -573,6 +811,7 @@ def write_duckdb(
     embeddings_data: list = None,
     *,
     namespace_permissions_data: list = None,
+    principal_mappings_data: list = None,
 ) -> None:
     """Export sync data to a local DuckDB file for fast local queries."""
     duckdb_path = os.getenv("DUCKDB_PATH", "")
@@ -617,6 +856,8 @@ def write_duckdb(
         "audit_log": pd.DataFrame(audit_log_data) if audit_log_data else _empty(
             ["event_id", "event_type", "object_type", "object_name",
              "actor_email", "old_value", "new_value", "created_at"]),
+        "principal_mappings": pd.DataFrame(principal_mappings_data) if principal_mappings_data else _empty(
+            ["entra_oid", "uc_principal", "principal_type"]),
     }
 
     # --- Write to tmp, then atomic swap ---

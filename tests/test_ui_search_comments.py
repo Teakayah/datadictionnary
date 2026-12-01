@@ -155,12 +155,9 @@ def test_power_user_edit_buttons():
 
     assert not at.exception
 
-    # Check that edit buttons are rendered
-    edit_tbl_btn = next((b for b in at.button if "detail.edit_table" in b.label), None)
+    # Check that unified edit button is rendered
+    edit_tbl_btn = next((b for b in at.button if "detail.edit_table_unified" in b.label), None)
     assert edit_tbl_btn is not None
-
-    edit_friendly_btn = next((b for b in at.button if "detail.edit_friendly_name" in b.label), None)
-    assert edit_friendly_btn is not None
 
 def test_search_bookmark_actions():
     """Verify that bookmark toggling works."""
@@ -277,7 +274,7 @@ def test_search_business_name_editor_click():
              patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
              patch("src.pages.search.run_query", return_value=pd.DataFrame(columns=["grant_group_0", "principal", "privilege"])), \
              patch("src.pages.search._pref_upsert"), \
-             patch("src.pages.search.render_table_business_name_editor"), \
+             patch("src.pages.search.render_unified_table_editor") as mock_unified, \
              patch("src.pages.search.t", side_effect=lambda k, **kw: k):
              _render_detail_panel(row, "main.sales.orders", ())
 
@@ -285,7 +282,7 @@ def test_search_business_name_editor_click():
     with patch("src.pages.search.is_power_user", return_value=True):
         at.run()
 
-    edit_btn = next((b for b in at.button if "detail.edit_friendly_name" in b.label), None)
+    edit_btn = next((b for b in at.button if "detail.edit_table_unified" in b.label), None)
     assert edit_btn is not None
     with patch("src.pages.search.is_power_user", return_value=True):
         edit_btn.click().run()

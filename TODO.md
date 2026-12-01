@@ -7,114 +7,115 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
 ---
 
-## Next steps (open)
+## Next steps & Release Status
+
+### Remaining live-cloud staging sign-off (open)
+
+All application, API, UI, security, HA storage, packaging, and synthetic/in-process cross-app tests are implemented and verified. The following **live-cloud staging sign-off items** require provisioned Azure/Databricks infrastructure before production cutover (see [joint-test-runbook.md](docs/joint-test-runbook.md)):
+
+- [ ] **Entra ID tenant app registrations & live OIDC staging proof.**
+  Register dedicated production/staging Entra apps for Data Portal, Data Dictionary, Table Data API (`TableData.Read` + `TableData.Workload.Read`), and Internal Admin Console (`operations_viewer`, `service_operator`, `brand_administrator`, `access_approver`, `admin`), enforce Conditional Access MFA (`amr`), and run live browser/API SSO, logout, and JWKS/OBO flows.
+- [ ] **Live Databricks SQL warehouse with Unity Catalog row filters and column masks.**
+  Execute live delegated OBO and managed-identity queries via `table-data-api` (`DatabricksStatementExecutor`) against a staging Unity Catalog table protected by row filters and column masks, confirming `BROWSE` vs `SELECT` isolation and live grant revocation.
+- [ ] **Live Azure API Management (APIM) gateway and Developer Portal.**
+  Import `table-data-api/apim/openapi-import.yaml`, apply `table-data-api/apim/policy-table-data-api.xml`, configure Entra developer portal sign-in, and validate throttling and onboarding approvals through Admin Console.
+- [ ] **Live Kubernetes cluster rollout, PostgreSQL HA failover, and digest-pinned CD.**
+  Run `helm install` / `helm upgrade` / `helm rollback` across `charts/data-dictionary/`, `dataportal/charts/data-portal/`, `table-data-api/charts/table-data-api/`, and `admin-console/charts/admin-console/` on the target cluster, verify multi-replica `PostgresUserDataAdapter` failover, and run `bandit` / blocking `pip-audit` / image digest scans in GitHub Actions.
+
+### Common Platform Standardization (`feat/common-platform` per repo)
+
+Standardize all four applications onto one Python 3.11 + Streamlit + FastAPI + Entra ID (MSAL) + mandatory Redis (write overlays & `stream:pending_sync`) + read-only DuckDB + SQL Data Warehouse write-back platform with a shared Helm library chart and reusable CI/CD (see [common-platform-standardization-plan.md](docs/common-platform-standardization-plan.md)):
+
+- [ ] **Phase 1 — Create `data-platform-common`** (`platform-core`, `platform-ui`, `platform-constraints.txt`, `charts/platform-app`, reusable GitHub Actions workflows).
+- [ ] **Phase 2 — Standardize `table-data-api`** onto `platform-core`, Redis + RO DuckDB + warehouse outbox, `charts/platform-app`, and reusable CI/CD (drop SQLite, `python-jose`, `pydantic-settings`, raw `k8s/`).
+- [ ] **Phase 3 — Standardize `admin-console`** onto Streamlit (`platform-ui`), `platform-core`, Redis + warehouse audit outbox, `charts/platform-app`, and reusable CI/CD (drop Node/React/`build_frontend.mjs`, SQLite, `python-jose`, raw `k8s/`).
+- [ ] **Phase 4 — Standardize `dataportal`** onto Streamlit (`platform-ui`) + thin FastAPI API, `platform-core`, Redis overlay + warehouse outbox + RO DuckDB snapshots, `charts/platform-app`, and reusable CI/CD (drop Node/React/Vite/`build_frontend.mjs`, `python-jose`, raw `k8s/`).
+- [ ] **Phase 5 — Standardize `datadictionnary-joint-demo`** onto `platform-core` + `platform-ui`, Redis overlay + `stream:pending_sync` + RO DuckDB snapshots, `charts/platform-app`, and reusable CI/CD (drop `requests`, `python-jose`, Postgres HA adapter, raw `k8s/`).
+- [ ] **Phase 6 — Full End-to-End Platform Verification & Docs** (multi-replica load-balanced overlay/drain/rehydration tests, cross-app ASGI tests, `AppTest` + Playwright/axe WCAG, Helm schema lint, runbooks & `TODO.md` update).
+- [ ] **Phase 7 — Independent Security & Testing Review** (cross-repo static/AST security audit, boundary verification, test coverage audit, and `docs/common-platform-security-testing-review.md`).
+
+### Post-demo delivery order (implemented; verified locally with synthetic/ASGI suites)
+
+Use the [implementation plan](docs/post-demo-implementation-plan.md), [architecture diagrams](docs/post-demo-architecture-diagrams.md), and [test runbook](docs/joint-test-runbook.md) as the baseline. Portal, Dictionary, Table Data API, and Admin Console remain independent repositories linked locally via [`compose.full-platform.yml`](compose.full-platform.yml).
+
+- [x] **Reconcile the TODO against the shared demo branches and make joint CI runnable.**
+  Evidence: Updated [`TODO.md`](TODO.md), [`docs/joint-test-runbook.md`](docs/joint-test-runbook.md), [`compose.full-platform.yml`](compose.full-platform.yml), [`compose.environments.yaml`](compose.environments.yaml), and [`.github/workflows/joint-deployment.yml`](.github/workflows/joint-deployment.yml) (`PORTAL_READ_TOKEN` pre-flight check + JUnit/summary artifacts). Verified via `scripts/auto_ci.py`.
+- [x] **Review the production architecture and record decisions.**
+  Evidence: Authored [`docs/adr-008-production-sso-and-identity-boundary.md`](docs/adr-008-production-sso-and-identity-boundary.md), [`docs/adr-009-table-data-api-and-export-policy.md`](docs/adr-009-table-data-api-and-export-policy.md), [`docs/adr-010-admin-console-and-brand-governance.md`](docs/adr-010-admin-console-and-brand-governance.md), [`docs/adr-011-mutable-storage-ha-migration.md`](docs/adr-011-mutable-storage-ha-migration.md), plus `dataportal/docs/decisions/ADR-007-*.md` & `ADR-008-*.md`, `table-data-api/docs/adr-001..003-*.md`, and `admin-console/docs/adr-001-private-admin-console-boundaries.md`.
+- [x] **Complete Portal English and French coverage.**
+  Evidence: Canonical `dataportal/locale/{en,fr}.json` (406 keys, 0 missing) compiled via `dataportal/scripts/build_frontend.mjs` into `frontend/src/generated_messages.ts`; all TSX components audited; verified in `dataportal/tests/test_accessibility_and_i18n.py` and `dataportal/tests/test_ui_e2e.py`.
+- [x] **Implement production Entra single sign-on between Portal and Dictionary.**
+  Evidence: `dataportal/src/auth.py`, `dataportal/src/routers/auth_router.py`, `dataportal/src/services/session_store.py`; `datadictionnary-joint-demo/src/auth.py`, `src/api/auth.py`, `src/auth_graph.py`. Verified in `dataportal/tests/test_services_and_security.py` and `datadictionnary-joint-demo/tests/test_auth.py`, `tests/test_api_auth.py` (live tenant staging sign-off tracked above).
+- [x] **Add company branding and dark mode in Portal Admin.**
+  Evidence: `dataportal/src/services/branding.py`, `dataportal/src/routers/brand.py`, `dataportal/src/routers/admin.py`, `dataportal/frontend/src/components/AdminBranding.tsx`, `dataportal/frontend/public/{colors_and_type,portal}.css`, plus consumer adapters in `datadictionnary-joint-demo/src/ui/{css,header}.py` and `admin-console/frontend/src/components/BrandingStudio.tsx`. Verified in `dataportal/tests/test_branding_and_admin_api.py`, `dataportal/tests/test_accessibility_and_i18n.py`, and `admin-console/tests/test_cross_app_integration.py`.
+- [x] **Prove user and managed-workload authorization for the separate Table Data API.**
+  Evidence: `table-data-api/src/auth.py`, `src/governance.py`, `src/warehouse.py` (`DatabricksStatementExecutor` + `SyntheticUnityCatalogExecutor`), `table-data-api/tests/test_auth_and_security.py`, `tests/test_queries_and_cursors.py` (live Databricks UC staging sign-off tracked above).
+- [x] **Build the separate, horizontally scalable Table Data API.**
+  Evidence: Standalone `/Users/nicolasleclerc/github/table-data-api` (`src/main.py`, `src/routers/{tables,exports,management,health}.py`, `src/cursors.py`, `src/exports.py`, `src/worker.py`, `src/store.py`, `openapi/v1.json`, `scripts/check_openapi_compat.py`, `charts/table-data-api/`, `k8s/`). Verified via `tests/` and `scripts/check_openapi_compat.py`.
+- [x] **Build an internal Admin Console for the three apps.**
+  Evidence: Standalone `/Users/nicolasleclerc/github/admin-console` (`src/main.py`, `src/auth.py`, `src/services/aggregator.py`, `src/routers/overview.py`, `environments.example.yaml`, `frontend/src/components/{OverviewPanel,Header,SignInView}.tsx`). Verified via `tests/test_overview_and_outage.py`, `tests/test_ui_e2e_a11y.py`, and `tests/test_cross_app_integration.py`.
+- [x] **Connect approved controls to the Admin Console.**
+  Evidence: `admin-console/src/services/dispatcher.py`, `src/routers/actions.py`, `dataportal/src/routers/admin.py`, `datadictionnary-joint-demo/src/api/routers/admin.py`, `table-data-api/src/routers/management.py`. Verified via `admin-console/tests/test_actions_and_contracts.py` and `admin-console/tests/test_cross_app_integration.py`.
+- [x] **Set up API developer onboarding.**
+  Evidence: `table-data-api/src/routers/management.py` (`/api/v1/developer/onboarding` + Swagger PKCE), `table-data-api/apim/{openapi-import.yaml,policy-table-data-api.xml,README.md}`, `docs/adr-003-apim-developer-onboarding.md`, `admin-console/frontend/src/components/GovernancePanel.tsx`. Verified in `table-data-api/tests/test_openapi_and_onboarding.py` (live APIM portal sign-off tracked above).
 
 ### Before live Entra ID + Unity Catalog production
 
-- [ ] **Make mutable storage safe before enabling HA replicas (also fixes DuckDB single-writer lock contention).**
-  The retained HA proposal scales Streamlit over shared writable DuckDB files, and `dd-app`
-  ([`src/db/duckdb_adapter.py`](src/db/duckdb_adapter.py)) plus `dd-sync-worker`
-  ([`src/sync/daemon_db.py`](src/sync/daemon_db.py)) both currently hold long-lived read-write
-  DuckDB connections to `user_data` on the shared RWX PVC. Move mutable `user_data` to a
-  multi-process-safe store (for example PostgreSQL), migrate all affected writes and the sync
-  worker, and test concurrent writes, failure recovery, and rollout before scaling `dd-app`
-  beyond 1 replica. Do not merge the HA proposal as-is; read-only mode alone would disable
-  existing writes.
+- [x] **Make mutable storage safe before enabling HA replicas (also fixes DuckDB single-writer lock contention).**
+  Evidence: Implemented `PostgresUserDataAdapter` (`src/db/postgres_adapter.py`) with `USER_DATA_BACKEND=duckdb|postgres` (`POSTGRES_DSN`), DDL migrations, and `SELECT ... FOR UPDATE SKIP LOCKED`; updated `src/db/duckdb_adapter.py`, `src/sync/daemon_db.py`, `src/config.py`, and `charts/data-dictionary/values.schema.json` (rejects `replicas > 1` unless `userDataBackend=postgres`). Verified in `tests/test_postgres_adapter.py` and `tests/test_security_ha_manifests.py`.
 
-- [ ] **Partition MSAL token cache per session (`src/auth.py`).**
-  `get_msal_app()` caches a single `ConfidentialClientApplication` (with an in-memory shared
-  token cache) via `@st.cache_resource`, and `_try_silent_refresh()` falls back to
-  `msal_app.get_accounts()[0]` when `user_email` is empty while skipping group re-resolution.
-  Store a per-session `msal.SerializableTokenCache` in `st.session_state`, look up accounts
-  strictly by `home_account_id` / `oid` (no `accounts[0]` fallback), and re-resolve user
-  groups on silent refresh.
+- [x] **Partition MSAL token cache per session (`src/auth.py`).**
+  Evidence: Replaced shared `@st.cache_resource` MSAL token cache with per-session `msal.SerializableTokenCache` in `st.session_state["_msal_token_cache"]` (preserving `get_msal_app()`), strict `home_account_id`/`oid` lookup in `_try_silent_refresh()` with OID cache bust + group re-resolution, deep-link state preservation, and `sign_out()` cache clearing. Verified in `tests/test_auth.py`.
 
-- [ ] **Reconcile Entra Group OIDs with Unity Catalog grants and inherited privileges (`scripts/sync_metadata.py`).**
-  `permissions_cache` currently ingests raw `grantee` strings from
-  `system.information_schema.table_privileges` (display names/emails, direct table grants only),
-  while Entra ID claims and Graph `getMemberObjects` return Group Object IDs (GUIDs). Map
-  Entra Group OIDs to Unity Catalog principals during sync, union inherited
-  `catalog_privileges` and `schema_privileges` with `table_privileges`, and map Databricks
-  `account users` to `SELECT_ALL_USERS`.
+- [x] **Reconcile Entra Group OIDs with Unity Catalog grants and inherited privileges (`scripts/sync_metadata.py`).**
+  Evidence: Added `principal_mappings` table, `load_principal_mappings()` (`ENTRA_UC_PRINCIPAL_MAP_PATH` / `ENTRA_UC_PRINCIPAL_MAP_JSON`), and `reconcile_permissions()` across catalog, schema, and table preserving `SELECT` vs `BROWSE` and gating `account users` behind `ALLOW_UC_ACCOUNT_USERS_GRANT=false`. Verified in `tests/test_sync_metadata.py`.
 
-- [ ] **Harden Data Preview against privilege & row-filter/column-mask bypass (`src/ui/cards/detail.py`).**
-  `render_data_sample()` runs `SELECT * LIMIT 100` using the shared `DATABRICKS_TOKEN` PAT
-  after checking only cached membership in `permissions_cache` (without checking
-  `privilege = 'SELECT'`, risking metadata-only `BROWSE` escalation and bypassing Unity Catalog
-  row filters / column masks). Execute preview using the caller's OBO Databricks token, or gate
-  preview behind an explicit `ENABLE_DATA_PREVIEW` flag restricted to `SELECT` grants on
-  unmasked/unfiltered tables.
+- [x] **Harden Data Preview against privilege & row-filter/column-mask bypass (`src/ui/cards/detail.py`).**
+  Evidence: Added `get_select_authorized_table_names(groups)` in `src/db/queries.py` (strictly `SELECT` / `ALL PRIVILEGES` / `ALL_PRIVILEGES`, blocking `BROWSE`-only escalation) and updated `render_data_sample()` in `src/ui/cards/detail.py` to require `SELECT` authorization and gate non-demo live preview behind `ENABLE_LIVE_DATA_PREVIEW=true` + caller-scoped `TABLE_DATA_API_URL`. Verified in `tests/test_data_preview_security.py`.
 
-- [ ] **Fix live API/MCP Entra groups overage and JWKS rotation (`src/api/auth.py`).**
-  `_fetch_groups_graph()` currently sends the API-audience JWT directly to
-  `graph.microsoft.com/v1.0/me/getMemberObjects` (Entra rejects wrong-audience tokens),
-  does not follow `@odata.nextLink` pagination, and caches failed `[]` responses in Redis for
-  1 hour. Switch Graph lookup to On-Behalf-Of (OBO) or app-only client credentials, add
-  pagination matching `src/auth_graph.py`, never cache transient errors in Redis, and force a
-  `_get_jwks()` refresh when a token `kid` is missing from cached keys.
+- [x] **Fix live API/MCP Entra groups overage and JWKS rotation (`src/api/auth.py`).**
+  Evidence: Added `asyncio.Lock`-guarded `_get_jwks(force_refresh=True)` on unseen `kid`, OAuth2 On-Behalf-Of (`urn:ietf:params:oauth:grant-type:jwt-bearer`) / `client_credentials` Graph lookup with `https://graph.microsoft.com/` `@odata.nextLink` validation (50-page cap), fail-closed error handling (never caching failures in Redis), and scoped admin roles. Verified in `tests/test_api_auth.py`.
 
 ### Security hardening before ITSG-33 / production sign-off
 
-- [ ] **Tighten API CORS and Redis transport/auth defaults.**
-  Replace the `ALLOWED_ORIGINS = ["*"]` fallback in [`src/api/main.py`](src/api/main.py)
-  with explicit environment origins (already set in `values-prod.yaml`), and configure Redis
-  with authentication (`--requirepass` / Secret) and TLS in Kubernetes/Helm.
+- [x] **Tighten API CORS and Redis transport/auth defaults.**
+  Evidence: `src/api/main.py` defaults `ALLOWED_ORIGINS` to `[]` outside `development`; `charts/data-dictionary/` and `k8s/{configmap,deployment-redis,secret}.yaml` enforce Secret-backed Redis `--requirepass` and TLS options. Verified in `tests/test_api_main.py` and `tests/test_security_ha_manifests.py`.
 
-- [ ] **Enforce permission filtering on metadata write targets.**
-  `save_table_metadata()` ([`src/audit.py`](src/audit.py)) checks `is_power_user()` globally
-  without checking access to `table_full_name`. Verify table-level authorization on writes.
+- [x] **Enforce permission filtering on metadata write targets.**
+  Evidence: `save_table_metadata()` in `src/audit.py` verifies `table_full_name` is in `get_authorized_table_names(...)` unless `is_admin()` (raising `PermissionError` otherwise). Verified in `tests/test_audit.py`.
 
-- [ ] **Harden Graph pagination, pipeline URL parameters, and API override table routing.**
-  Validate `next_url.startswith("https://graph.microsoft.com/")` before sending the Bearer
-  token in [`src/auth_graph.py`](src/auth_graph.py); URL-encode/validate ADF & ADO path
-  segments in [`src/pipelines.py`](src/pipelines.py); and replace hardcoded
-  `user_data.business_name_overrides` in [`src/api/queries.py`](src/api/queries.py)
-  (`get_table_details`) with `_overrides_tables()`.
+- [x] **Harden Graph pagination and pipeline URL parameters.**
+  Evidence: `src/auth_graph.py` validates `next_url.startswith("https://graph.microsoft.com/")` before sending Bearer tokens; `src/pipelines.py` validates & URL-encodes all ADF/ADO path segments; `_overrides_tables()` routing verified. Verified in `tests/test_auth_graph.py` and `tests/test_pipelines.py`.
 
-- [ ] **Normalize Redis cache keys and invalidate API/MCP cache on metadata writes.**
-  Sort `user.groups` before hashing cache keys in [`src/mcp_server/server.py`](src/mcp_server/server.py)
-  and API routers so group ordering differences don't fragment the cache, and invalidate/bump
-  cache namespaces when Streamlit edits are approved or saved.
+- [x] **Normalize Redis cache keys and invalidate API/MCP cache on metadata writes.**
+  Evidence: Sorted/deduplicated `user.groups` and incorporated `get_cache_epoch()` across `src/cache/redis_cache.py`, `src/mcp_server/server.py`, and `src/api/routers/{tables,search,lineage}.py`; `bump_cache_epoch()` called on metadata/business-name writes in `src/audit.py` and cache flush in `src/api/routers/admin.py`. Verified in `tests/test_cache.py` and `tests/test_admin_api.py`.
 
-- [ ] **Promote CI `pip-audit` to blocking.**
-  Set `continue-on-error: false` on `dependency-audit` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
-  once all runtime dependencies are free of blocking advisories.
+- [x] **Promote CI `pip-audit` to blocking.**
+  Evidence: Updated `.github/workflows/ci.yml` (`continue-on-error: false` on `dependency-audit` + added `bandit -r src -ll -q`), aligned with `dataportal`, `table-data-api`, and `admin-console` CI workflows. Verified in `tests/test_security_ha_manifests.py`.
 
 ### Remaining UX & product enhancements
 
-- [ ] **Share the Data Dictionary demo personas and catalog with Data Portal.**
-  Use Data Dictionary as the source for the Finance, Research, HR, IT, and Admin personas
-  and the synthetic catalog, including table grants. Verify that each persona sees the same
-  authorized tables in both apps and that Portal table links open the corresponding
-  Dictionary details. Keep synthetic configuration separate from live identity and catalogs.
+- [x] **Finish shareable deep-link URLs (`?tab=search&table=...`).**
+  Evidence: `app.py`, `src/pages/search.py`, `src/pages/catalog.py`, `src/pages/glossary.py`, `src/ui/cards/discovery.py`, `src/ui/header.py`, and `src/auth.py` persist/restore authorized `?tab=search&table=...` across reruns and OIDC callback while denying unauthorized deep links without metadata leakage. Verified in `tests/test_ux_backlog.py` and `tests/test_auth.py`.
 
-- [ ] **Shareable deep-link URLs (`?tab=search&table=...`).**
-  Persist the selected `full_name` in `st.query_params` in [`src/pages/search.py`](src/pages/search.py)
-  so table detail views survive refreshes and can be shared with colleagues.
+- [x] **Unify metadata + friendly-name editing and surface field-level validation errors.**
+  Evidence: `src/pages/search.py` passes raw unescaped `steward_email`; `src/ui/cards/detail.py` consolidates editing into `render_unified_table_editor` (preserving `render_table_metadata_editor` & `render_table_business_name_editor` exports) and surfaces field-level validation errors directly in dialogs. Verified in `tests/test_detail.py` and `tests/test_ux_backlog.py`.
 
-- [ ] **Unify metadata + friendly-name editing and surface field-level validation errors.**
-  Consolidate *Edit table* and *Edit friendly name* into a single clear editorial workflow,
-  pass the unescaped `steward_email` rather than HTML-escaped `_steward` into
-  `render_table_metadata_editor()` ([`src/pages/search.py`](src/pages/search.py#L197)), and
-  render actionable validation errors in [`src/ui/cards/detail.py`](src/ui/cards/detail.py).
+- [x] **Back business glossary search with a real UC/DuckDB table.**
+  Evidence: Added `get_glossary_terms()` in `src/db/queries.py` querying `{CATALOG_CACHE}.{SCHEMA_CACHE}.glossary_terms` in non-demo mode (with `_DEMO_GLOSSARY` fallback strictly gated to `is_demo_mode()`) and wired `search_all_metadata()` + `src/pages/glossary.py`. Verified in `tests/test_db_queries.py` and `tests/test_glossary_edge.py`.
 
-- [ ] **Back business glossary search with a real UC/DuckDB table.**
-  Replace `_DEMO_GLOSSARY` dependency in [`src/db/queries.py`](src/db/queries.py) with a
-  synced glossary table (or UC tags/table) so glossary search works in non-demo environments.
+- [x] **Search pagination and catalog/schema/DQ facet filters.**
+  Evidence: `src/pages/search.py` and `src/db/queries.py` replace the 50-row cap with configurable pagination (`25`/`50`/`100`, Prev/Next) and Catalog, Schema, and DQ Completeness Grade (`A`/`B`/`C`/`D`) facet filters. Verified in `tests/test_ui_search_query.py` and `tests/test_ux_backlog.py`.
 
-- [ ] **Search pagination and catalog/schema/DQ facet filters.**
-  Replace the hard `50`-row cap in [`src/pages/search.py`](src/pages/search.py) with pagination
-  plus catalog, schema, and completeness-grade facets.
-
-- [ ] **UI polish & air-gapped font hosting.**
-  Clean up per-rerun `MutationObserver` registration in [`src/ui/header.py`](src/ui/header.py),
-  render `f"{CATALOG_CACHE}.{SCHEMA_CACHE}"` dynamically in the footer, remove remaining UI
-  emojis in [`src/pages/catalog.py`](src/pages/catalog.py), [`src/pages/search.py`](src/pages/search.py),
-  [`src/ui/cards/discovery.py`](src/ui/cards/discovery.py), and [`src/ui/cards/detail.py`](src/ui/cards/detail.py),
-  and vendor fonts locally for air-gapped networks.
+- [x] **UI polish & air-gapped font hosting.**
+  Evidence: Guarded `MutationObserver` in `src/ui/header.py` (`window.__ddHeaderObserver`), rendered dynamic `{CATALOG_CACHE}.{SCHEMA_CACHE}` in `render_footer()`, removed UI emojis in `src/pages/{catalog,search}.py` and `src/ui/cards/{discovery,detail}.py`, added `AIRGAPPED_MODE=true` + `assets/fonts/fonts.css`, and maintained 100% `locale/{en,fr}.json` parity (508 keys). Verified in `tests/test_ux_backlog.py` and `tests/test_catalog.py`.
 
 ### Completed items
 
+- [x] **Share the demo personas and catalog across both apps** on the joint demo branches.
+  The demo uses the five Dictionary personas, the shared 2,400-table catalog, and authorized
+  links from Portal. The demo session handoff and French shelf fix are also implemented
+  there. Production SSO and joint release verification are tracked above.
 - [x] **Docs bundle rebuild**: `docs/data-dictionary-docs.html` (SPA bundle) and `docs/data-dictionary-docs.pdf` are rebuilt (commit 2c36fb9).
 - [x] **Semantic search production hardening**: Wired `DATABRICKS_EMBEDDING_ENDPOINT`, added `ENABLE_SEMANTIC_SEARCH` env gate, and validated DuckDB VSS (commit 564614d).
 - [x] **Search analytics alerts**: Enqueued a Health-dashboard notification for zero-result queries that persist for > 7 days (Localized in commit fb38cf8).
