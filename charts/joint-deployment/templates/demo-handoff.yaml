@@ -1,0 +1,57 @@
+{{- if eq .Values.profile "showcase" }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace "dd-demo-handoff" }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dd-demo-handoff
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  key: {{ if $existing }}{{ index $existing.data "key" | quote }}{{ else }}{{ randAlphaNum 64 | b64enc | quote }}{{ end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-demo-handoff
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: data-dictionary
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: app
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: data-portal
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: portal
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-allow-demo-handoff
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: data-portal
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: portal
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: data-dictionary
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: app
+      ports:
+        - protocol: TCP
+          port: 8000
+{{- end }}

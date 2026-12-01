@@ -32,8 +32,8 @@ RUN groupadd --gid 10001 appuser \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /bin/bash appuser
 
 # Create app, data, and shared DuckDB extension directories
-RUN mkdir -p /app /data /opt/duckdb_extensions \
-    && chown appuser:appuser /app /data /opt/duckdb_extensions
+RUN mkdir -p /app /data /demo-handoff /opt/duckdb_extensions \
+    && chown appuser:appuser /app /data /demo-handoff /opt/duckdb_extensions
 
 WORKDIR /app
 

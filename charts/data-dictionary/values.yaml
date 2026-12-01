@@ -55,6 +55,7 @@ app:
   strategyType: Recreate
   port: 8501
   baseUrlPath: ""
+  extraEnv: []
   resources:
     requests:
       cpu: 250m

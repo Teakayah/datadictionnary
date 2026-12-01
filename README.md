@@ -83,6 +83,8 @@ Put compatible Data Dictionary and Data Portal checkouts in sibling folders, the
 
 Use `-PortalPath` for a checkout stored elsewhere, or `-PortalRef` with a compatible published branch or tag to clone Portal automatically. The launcher builds both applications from their source and seeds the shared 2,400-table catalog once. Open Portal at [localhost:8000](http://localhost:8000) and Dictionary at [localhost:8501](http://localhost:8501). If the standalone Dictionary demo is using port 8501, stop it with `docker compose down` before starting the joint demo.
 
+Sign in once through Portal. Opening Dictionary directly on the same hostname or following a Portal link uses the same persona. If you start in Dictionary, its sign-in link takes you to Portal and returns you to the requested table after you choose a persona. Dictionary checks table access and verifies the demo session with Portal over the internal connection.
+
 To verify catalog parity, search, and table permissions across both apps, run the HTTP smoke test from the Dictionary API container.
 
 ```powershell

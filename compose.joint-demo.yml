@@ -19,6 +19,10 @@ services:
         if [ ! -s "$${DUCKDB_PATH}" ]; then
           python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$${DUCKDB_PATH}"
         fi
+        if [ ! -s /demo-handoff/key ]; then
+          umask 077
+          python -c 'from pathlib import Path; import secrets; p = Path("/demo-handoff/key.tmp"); p.write_text(secrets.token_urlsafe(48)); p.replace("/demo-handoff/key")'
+        fi
     environment:
       <<: *dictionary-demo-env
       DUCKDB_PATH: /data/joint-catalog.duckdb
@@ -26,6 +30,7 @@ services:
       disable: true
     volumes:
       - catalog:/data
+      - demo-handoff:/demo-handoff
 
   dd-app:
     image: joint-demo-dictionary:local
@@ -35,11 +40,15 @@ services:
     environment:
       <<: *dictionary-demo-env
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
+      DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
+      DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL: http://localhost:8000
+      DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
       ADMIN_GROUPS: mock_admin_group
       EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
     volumes:
       - catalog:/catalog:ro
       - dictionary-state:/data
+      - demo-handoff:/demo-handoff:ro
     depends_on:
       dd-seed:
         condition: service_completed_successfully
@@ -79,9 +88,11 @@ services:
       DD_API_URL: http://dd-api:8080
       DD_APP_URL: http://localhost:8501
       DD_DEMO_PERSONAS_PATH: /app/demo/personas.json
+      DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
       USER_DATA_PATH: /data/portal.duckdb
     volumes:
       - portal-state:/data
+      - demo-handoff:/demo-handoff:ro
       - type: bind
         source: ./src/demo/personas.json
         target: /app/demo/personas.json
@@ -89,6 +100,8 @@ services:
         bind:
           create_host_path: false
     depends_on:
+      dd-seed:
+        condition: service_completed_successfully
       dd-api:
         condition: service_healthy
     healthcheck:
@@ -111,5 +124,6 @@ services:
 
 volumes:
   catalog:
+  demo-handoff:
   dictionary-state:
   portal-state:

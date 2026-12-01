@@ -20,6 +20,8 @@
     "signed_in_as": "Connecté en tant que",
     "signin_failed_security": "Échec de connexion : le contrôle de sécurité ne correspond pas. Veuillez réessayer.",
     "signin_failed": "Échec de connexion. Veuillez réessayer.",
+    "demo_handoff_failed": "Ce lien de connexion de démonstration a expiré ou n’a pas pu être vérifié. Rouvrez le dictionnaire depuis le portail.",
+    "signin_through_portal": "Se connecter depuis Data Portal",
     "stats_tables": "tables indexées",
     "stats_schemas": "schémas",
     "stats_cadence": "cadence synchro",

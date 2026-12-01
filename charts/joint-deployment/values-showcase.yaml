@@ -7,6 +7,16 @@ data-dictionary:
     pullPolicy: Never
   app:
     baseUrlPath: ""
+    extraEnv:
+      - name: DD_DEMO_HANDOFF_PORTAL_URL
+        value: http://dd-portal-service:8000
+      - name: DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL
+        value: http://localhost:8000
+      - name: DD_DEMO_HANDOFF_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: dd-demo-handoff
+            key: key
   api:
     replicas: 1
     workers: 1
@@ -66,3 +76,9 @@ data-portal:
     enabled: false
   podDisruptionBudget:
     enabled: false
+  extraEnv:
+    - name: DD_DEMO_HANDOFF_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: dd-demo-handoff
+          key: key

@@ -77,7 +77,7 @@ def _clear_auth_session() -> None:
         st.session_state.pop(key, None)
 
 
-def sign_out() -> None:
+def sign_out(*, clear_query_params: bool = True) -> None:
     """Sign out the current user and reset auth/navigation session state."""
     _clear_auth_session()
     for key in (
@@ -92,9 +92,19 @@ def sign_out() -> None:
         "recent_views",
         "dd_col_edit_mode",
         "_editing_enabled_cache",
+        "_dd_demo_shared_session",
     ):
         st.session_state.pop(key, None)
-    st.query_params.clear()
+    if clear_query_params:
+        st.query_params.clear()
+
+
+def apply_demo_persona(persona_id: str) -> None:
+    persona = DEMO_PERSONAS[persona_id]
+    st.session_state.authenticated = True
+    st.session_state.user_groups = list(persona["groups"])
+    st.session_state.user_name = persona["name"]
+    st.session_state.user_email = persona["email"]
 
 
 def _resolve_user_groups(claims: dict, access_token: str) -> list[str]:

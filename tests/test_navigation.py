@@ -107,6 +107,41 @@ def empty_tables_df() -> pd.DataFrame:
 
 # ── App factory helpers ──────────────────────────────────────────────────────
 
+def test_demo_handoff_replaces_existing_session_and_removes_code(monkeypatch):
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_URL", "http://dd-portal:8000")
+    monkeypatch.setattr(
+        "src.demo.handoff.redeem_demo_handoff",
+        lambda code, url: ("finance", "research_org.finance.encumbrances", ""),
+    )
+    app = authenticated_app()
+    app.session_state["user_groups"] = ["mock_admin_group"]
+    app.session_state["group_filter"] = "restricted_group"
+    app.query_params["demo_handoff"] = "opaque-code"
+    app.query_params["table"] = "research_org.hr.private_roster"
+    app.run()
+    assert not app.exception
+    assert app.session_state["user_email"] == "finance.user@research-org.ca"
+    assert "finance_group" in app.session_state["user_groups"]
+    assert "mock_admin_group" not in app.session_state["user_groups"]
+    assert "group_filter" not in app.session_state
+    assert "demo_handoff" not in app.query_params
+    assert app.query_params["table"] == ["research_org.finance.encumbrances"]
+
+
+def test_invalid_demo_handoff_clears_old_session(monkeypatch):
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_URL", "http://dd-portal:8000")
+    monkeypatch.setattr("src.demo.handoff.redeem_demo_handoff", lambda code, url: None)
+    app = authenticated_app()
+    app.query_params["demo_handoff"] = "opaque-code"
+    app.query_params["mock_login"] = "true"
+    app.query_params["mock_dept"] = "admin"
+    app.run()
+    assert not app.exception
+    assert not app.session_state["authenticated"]
+    assert app.warning
+    assert "demo_handoff" not in app.query_params
+
+
 def authenticated_app(tab: str | None = None, mock_login: bool = False) -> AppTest:
     """App with mock auth already completed, optionally on a specific tab."""
     at = AppTest.from_file(APP_PATH, default_timeout=15)

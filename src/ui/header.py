@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Optional
 import html as _html
 import json as _json
+import os
 
 
 import streamlit as st
@@ -64,6 +65,12 @@ def _build_lang_toggle(locale: str) -> str:
 def _handle_sign_out() -> None:
     # Lazy import breaks the src.auth <-> src.ui.header circular dependency.
     from src.auth import sign_out
+    from src.demo.handoff import revoke_demo_session
+
+    session = st.session_state.get("_dd_demo_shared_session")
+    if session:
+        revoke_demo_session(session, os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip())
+        st.session_state["_dd_demo_signed_out"] = session
     sign_out()
 
 

@@ -20,6 +20,8 @@
     "signed_in_as": "Signed in as",
     "signin_failed_security": "Sign-in failed: security check did not match. Please try again.",
     "signin_failed": "Sign-in failed. Please try again.",
+    "demo_handoff_failed": "This demo sign-in link expired or could not be verified. Open Data Dictionary from Portal again.",
+    "signin_through_portal": "Sign in through Data Portal",
     "stats_tables": "tables indexed",
     "stats_schemas": "schemas",
     "stats_cadence": "sync cadence",
