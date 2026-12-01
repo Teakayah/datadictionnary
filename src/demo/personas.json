@@ -1,0 +1,37 @@
+{
+  "finance": {
+    "name": "Finance Analyst",
+    "label": "Finance",
+    "department": "Finance",
+    "email": "finance.user@research-org.ca",
+    "groups": ["finance_group", "all_employees", "SELECT_ALL_USERS"]
+  },
+  "research": {
+    "name": "Research Scientist",
+    "label": "Research",
+    "department": "Research",
+    "email": "research.user@research-org.ca",
+    "groups": ["research_group", "all_employees", "SELECT_ALL_USERS"]
+  },
+  "hr": {
+    "name": "People Partner",
+    "label": "HR",
+    "department": "HR",
+    "email": "hr.user@research-org.ca",
+    "groups": ["hr_group", "all_employees", "SELECT_ALL_USERS"]
+  },
+  "it": {
+    "name": "Technology Operations",
+    "label": "IT",
+    "department": "IT",
+    "email": "it.user@research-org.ca",
+    "groups": ["it_group", "all_employees", "SELECT_ALL_USERS"]
+  },
+  "admin": {
+    "name": "Demo Administrator",
+    "label": "Admin",
+    "department": "Data Stewardship",
+    "email": "admin@research-org.ca",
+    "groups": ["finance_group", "research_group", "hr_group", "it_group", "SELECT_ALL_USERS", "finance_dept_id", "all_employees_id", "all_employees", "mock_admin_group", "admin_group"]
+  }
+}

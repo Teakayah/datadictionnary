@@ -154,25 +154,31 @@ class TestMockAuth:
 
     def test_auto_login_query_param_finance(self):
         """Mock login via URL query parameters must populate session_state correctly for a valid department."""
+        from src.demo.personas import DEMO_PERSONAS
+
         at = unauthenticated_app()
         at.query_params["mock_login"] = "true"
         at.query_params["mock_dept"] = "finance"
         at.run()
 
         assert at.session_state["authenticated"] is True
-        assert "finance_group" in at.session_state["user_groups"]
-        assert at.session_state["user_email"] == "finance.user@research-org.ca"
+        assert at.session_state["user_groups"] == DEMO_PERSONAS["finance"]["groups"]
+        assert at.session_state["user_name"] == DEMO_PERSONAS["finance"]["name"]
+        assert at.session_state["user_email"] == DEMO_PERSONAS["finance"]["email"]
 
     def test_auto_login_query_param_default_admin(self):
         """Mock login via URL query parameters must fallback to admin for an invalid department."""
+        from src.demo.personas import DEMO_PERSONAS
+
         at = unauthenticated_app()
         at.query_params["mock_login"] = "true"
         at.query_params["mock_dept"] = "invalid_dept"
         at.run()
 
         assert at.session_state["authenticated"] is True
-        assert "mock_admin_group" in at.session_state["user_groups"]
-        assert at.session_state["user_email"] == "admin@research-org.ca"
+        assert at.session_state["user_groups"] == DEMO_PERSONAS["admin"]["groups"]
+        assert at.session_state["user_name"] == DEMO_PERSONAS["admin"]["name"]
+        assert at.session_state["user_email"] == DEMO_PERSONAS["admin"]["email"]
 
     def test_mock_signin_sets_user_name(self):
         """Mock sign-in must set a non-empty user_name."""

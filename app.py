@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()  # must run before any src.* import so os.getenv() reads .env values
 
 from src.auth import check_auth, is_admin, is_pipeline_user, render_signin_page  # noqa: E402
+from src.demo.personas import DEMO_PERSONAS  # noqa: E402
 from src.ui.header import render_header, render_footer, LOGO_MARK_SVG  # noqa: E402
 
 # ── Internationalisation (i18n) ───────────────────────────────────────────────
@@ -97,23 +98,11 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
     # Auto-login from a URL param — used by screenshot scripts and load tests
     if st.query_params.get("mock_login") == "true" and not st.session_state.authenticated:
         _ql_dept = st.query_params.get("mock_dept", MOCK_DEPT).lower()
-        _dept_group_map = {
-            "finance":  (["finance_group",  "SELECT_ALL_USERS"], "Finance User",  "finance.user@research-org.ca"),
-            "research": (["research_group", "SELECT_ALL_USERS"], "Research User", "research.user@research-org.ca"),
-            "hr":       (["hr_group",       "SELECT_ALL_USERS"], "HR User",       "hr.user@research-org.ca"),
-            "it":       (["it_group",       "SELECT_ALL_USERS"], "IT User",       "it.user@research-org.ca"),
-        }
-        if _ql_dept in _dept_group_map:
-            _ql_groups, _ql_name, _ql_email = _dept_group_map[_ql_dept]
-        else:
-            _ql_groups = ["finance_group", "research_group", "hr_group", "it_group",
-                          "SELECT_ALL_USERS", "finance_dept_id", "all_employees_id",
-                          "mock_admin_group"]
-            _ql_name, _ql_email = "Admin User", "admin@research-org.ca"
+        _persona = DEMO_PERSONAS.get(_ql_dept) or DEMO_PERSONAS["admin"]
         st.session_state.authenticated = True
-        st.session_state.user_groups   = _ql_groups
-        st.session_state.user_name     = _ql_name
-        st.session_state.user_email    = _ql_email
+        st.session_state.user_groups   = list(_persona["groups"])
+        st.session_state.user_name     = _persona["name"]
+        st.session_state.user_email    = _persona["email"]
 
     if not st.session_state.get("authenticated"):
         st.html(f'''
@@ -159,7 +148,7 @@ if _prev_tab is not None and _prev_tab != current_tab:
 st.session_state["_dd_current_tab"] = current_tab
 
 if current_tab == "search":
-    render_search_page(query_groups)
+    render_search_page(groups if st.query_params.get("table") else query_groups)
 elif current_tab == "catalog":
     render_catalog_browser(groups)
 elif current_tab == "glossary":

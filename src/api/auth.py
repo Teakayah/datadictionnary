@@ -14,6 +14,7 @@ from jose import JWTError, jwt
 
 from src.cache.redis_cache import cache_key, get as rcache_get, set as rcache_set
 from src.config import CLIENT_ID, TENANT_ID
+from src.demo.personas import DEMO_PERSONAS
 
 logger = logging.getLogger(__name__)
 
@@ -23,16 +24,6 @@ _jwks_fetched_at: float = 0.0
 
 JWKS_URL = f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys"
 ISSUER = f"https://login.microsoftonline.com/{TENANT_ID}/v2.0"
-
-# Groups mirroring generate_test_data.py / locustfile.py — used by mock auth only.
-_MOCK_DEPT_GROUPS: dict[str, list[str]] = {
-    "finance":  ["finance_group", "all_employees"],
-    "research": ["research_group", "all_employees"],
-    "hr":       ["hr_group", "all_employees"],
-    "it":       ["it_group", "all_employees"],
-    "admin":    ["finance_group", "research_group", "hr_group", "it_group", "all_employees"],
-}
-
 
 def _is_mock_auth() -> bool:
     return (
@@ -117,12 +108,14 @@ async def validate_token(token: str) -> AuthenticatedUser:
     """
     if _is_mock_auth() and token.startswith("mock-"):
         dept = token[5:]
-        groups = _MOCK_DEPT_GROUPS.get(dept, ["all_employees"])
+        persona = DEMO_PERSONAS.get(dept)
+        if persona is None:
+            raise ValueError("Unknown demo persona")
         return AuthenticatedUser(
             oid=f"mock-oid-{dept}",
-            email=f"{dept}@mock.test",
-            name=dept.title(),
-            groups=groups,
+            email=persona["email"],
+            name=persona["name"],
+            groups=list(persona["groups"]),
         )
 
     # Re-read at call time so tests can monkeypatch the env.

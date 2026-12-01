@@ -39,7 +39,38 @@ Image tag defaults to Chart.AppVersion.
 Full container image reference.
 */}}
 {{- define "data-dictionary.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else -}}
 {{- printf "%s:%s" .Values.image.repository (include "data-dictionary.imageTag" .) }}
+{{- end -}}
+{{- end }}
+
+{{- define "data-dictionary.appHealthPath" -}}
+{{- if .Values.app.baseUrlPath }}/{{ .Values.app.baseUrlPath }}{{ end -}}/_stcore/health
+{{- end }}
+
+{{- define "data-dictionary.waitForDemoCatalog" -}}
+- name: wait-for-catalog
+  image: {{ include "data-dictionary.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  command: ["/bin/sh", "-ec", "until test -s \"$DUCKDB_PATH\"; do sleep 2; done"]
+  envFrom:
+    - configMapRef:
+        name: {{ include "data-dictionary.configMapName" . }}
+  securityContext:
+    {{- toYaml .Values.containerSecurityContext | nindent 4 }}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      cpu: 100m
+      memory: 32Mi
+  volumeMounts:
+    - name: data
+      mountPath: {{ .Values.storage.mountPath }}
+      readOnly: true
 {{- end }}
 
 {{/*

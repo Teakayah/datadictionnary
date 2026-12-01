@@ -1,0 +1,55 @@
+{{- if .Values.demoCatalog.enabled }}
+{{- if or (ne .Values.config.environment "development") (not .Values.storage.enabled) (not .Values.config.duckdbPath) .Values.config.features.demoData }}
+{{- fail "demoCatalog requires development mode, shared storage, a DuckDB path, and DEMO_DATA=false" }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "data-dictionary.fullname" . }}-demo-catalog-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "data-dictionary.labels" . | nindent 4 }}
+spec:
+  activeDeadlineSeconds: 540
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: seed
+          image: {{ include "data-dictionary.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              if [ ! -s "$DUCKDB_PATH" ]; then
+                python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$DUCKDB_PATH"
+              fi
+          envFrom:
+            - configMapRef:
+                name: {{ include "data-dictionary.configMapName" . }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.app.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.storage.mountPath }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "data-dictionary.pvcName" . }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

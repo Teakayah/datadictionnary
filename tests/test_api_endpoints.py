@@ -270,3 +270,40 @@ async def test_lifespan():
         async with lifespan(app):
             pass
         mock_validate.assert_called_once()
+
+
+def test_tables_list_and_detail_return_enriched_fields(client):
+    tables_df = pd.DataFrame([{
+        **FAKE_TABLES[0],
+        "steward_email": "steward@research-org.ca",
+    }])
+    meta = {
+        "description": "Order records",
+        "steward_email": "steward@research-org.ca",
+        "domain": "Schema",
+        "dq_score": "A",
+        "dq_status": "passed",
+        "table_type": "TABLE",
+        "updated_at": "2026-01-01",
+    }
+    with patch("src.api.routers.tables.queries.get_authorized_tables", return_value=tables_df), \
+         patch("src.api.routers.tables.queries.get_table_details", return_value=FAKE_COLS), \
+         patch("src.api.routers.tables.queries.get_table_metadata", return_value=meta), \
+         _no_cache():
+        list_resp = client.get("/api/v1/tables")
+        detail_resp = client.get("/api/v1/tables/cat/schema/orders")
+
+    assert list_resp.status_code == 200
+    list_row = list_resp.json()[0]
+    assert list_row["steward_email"] == "steward@research-org.ca"
+    assert list_row["domain"] == "Schema"
+
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["description"] == "Order records"
+    assert detail["steward_email"] == "steward@research-org.ca"
+    assert detail["domain"] == "Schema"
+    assert detail["dq_score"] == "A"
+    assert detail["dq_status"] == "passed"
+    assert detail["table_type"] == "TABLE"
+    assert detail["updated_at"] == "2026-01-01"

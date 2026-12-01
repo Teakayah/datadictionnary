@@ -1,4 +1,21 @@
 services:
+  dd-seed:
+    build:
+      context: .
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s "$${DUCKDB_PATH}" ]; then
+          python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$${DUCKDB_PATH}"
+        fi
+    environment:
+      DUCKDB_PATH: /data/demo-catalog.duckdb
+    healthcheck:
+      disable: true
+    volumes:
+      - demo-catalog:/data
+
   dd-redis:
     profiles: ["api"]
     image: redis:7.2.4-alpine
@@ -15,27 +32,27 @@ services:
       context: .
     ports:
       - "127.0.0.1:8501:8501"
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if [ ! -s "$${DUCKDB_PATH}" ]; then
-          python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$${DUCKDB_PATH}"
-        fi
-        exec streamlit run app.py --server.port=8501 --server.address=0.0.0.0 --server.headless=true
+    command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8501/_stcore/health"]
       interval: 5s
       timeout: 3s
-      start_period: 4m
+      start_period: 30s
       retries: 6
     environment:
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       DEMO_DATA: "false"
-      DUCKDB_PATH: /data/demo-catalog.duckdb
+      DUCKDB_PATH: /catalog/demo-catalog.duckdb
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       ADMIN_GROUPS: mock_admin_group
       EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
+    volumes:
+      - demo-catalog:/catalog:ro
+      - dd-app-state:/data
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
 
   dd-api:
     profiles: ["api"]
@@ -52,13 +69,20 @@ services:
       retries: 6
     environment:
       ENVIRONMENT: development
-      DEMO_DATA: "true"
+      ENABLE_MOCK_AUTH: "true"
+      DEMO_DATA: "false"
+      DUCKDB_PATH: /catalog/demo-catalog.duckdb
+      DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
       TENANT_ID: demo-tenant
       CLIENT_ID: demo-client
       REDIS_URL: redis://dd-redis:6379
+    volumes:
+      - demo-catalog:/catalog:ro
     depends_on:
       dd-redis:
         condition: service_healthy
+      dd-seed:
+        condition: service_completed_successfully
 
   dd-sync-worker:
     profiles: ["sync"]
@@ -72,3 +96,7 @@ services:
     environment:
       DUCKDB_PATH: /data/test_data.duckdb
       SYNC_HEALTHZ_PORT: "8765"
+
+volumes:
+  demo-catalog:
+  dd-app-state:

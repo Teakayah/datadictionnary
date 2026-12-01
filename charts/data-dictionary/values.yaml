@@ -16,6 +16,7 @@ image:
   repository: ghcr.io/org/data-dictionary
   # Defaults to Chart.appVersion when empty.
   tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
   pullSecrets: []
 
@@ -53,6 +54,7 @@ app:
   replicas: 1
   strategyType: Recreate
   port: 8501
+  baseUrlPath: ""
   resources:
     requests:
       cpu: 250m
@@ -72,6 +74,7 @@ api:
   replicas: 2
   port: 8080
   workers: 2
+  userDataPath: ""
   resources:
     requests:
       cpu: 250m
@@ -164,6 +167,9 @@ storage:
   # Must be a ReadWriteMany-capable storage class when sharing across pods.
   storageClassName: standard
   mountPath: /data
+
+demoCatalog:
+  enabled: false
 
 # ── Application configuration (ConfigMap) ─────────────────────────────────────
 config:

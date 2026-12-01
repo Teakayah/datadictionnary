@@ -91,6 +91,32 @@ def test_list_tables_returns_empty_list_when_no_results(client):
     assert resp.json() == []
 
 
+def test_list_tables_populates_domain_and_normalizes_nan_and_timestamps(client):
+    df = pd.DataFrame([
+        {
+            "full_name": "research_org.finance.encumbrances",
+            "catalog_name": "research_org",
+            "schema_name": "finance",
+            "table_name": "encumbrances",
+            "table_description": float("nan"),
+            "steward_email": float("nan"),
+            "table_type": "MANAGED",
+            "dq_score": "88%",
+            "dq_status": "PASS",
+            "updated_at": pd.Timestamp("2026-02-01 12:30:00"),
+        }
+    ])
+    with patch("src.api.routers.tables.queries.get_authorized_tables", return_value=df), \
+         _no_cache():
+        resp = client.get("/api/v1/tables")
+    assert resp.status_code == 200
+    row = resp.json()[0]
+    assert row["domain"] == "Finance"
+    assert row["updated_at"] == "2026-02-01 12:30:00"
+    assert row["table_description"] is None
+    assert row["steward_email"] is None
+
+
 # ── Table detail ──────────────────────────────────────────────────────────────
 
 def test_get_table_404_when_not_found(client):
@@ -112,8 +138,58 @@ def test_get_table_returns_columns(client):
     assert data["columns"][0]["data_type"] == "BIGINT"
 
 
+def test_get_table_populates_enriched_metadata(client):
+    meta = {
+        "description": "Committed funds",
+        "steward_email": "finance.steward@research-org.ca",
+        "domain": "Finance",
+        "dq_score": "92%",
+        "dq_status": "PASS",
+        "table_type": "MANAGED",
+        "updated_at": "2026-02-01 12:30:00",
+    }
+    with patch("src.api.routers.tables.queries.get_table_details", return_value=FAKE_COLS), \
+         patch("src.api.routers.tables.queries.get_table_metadata", return_value=meta), \
+         _no_cache():
+        resp = client.get("/api/v1/tables/research_org/finance/encumbrances")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["full_name"] == "research_org.finance.encumbrances"
+    assert data["description"] == "Committed funds"
+    assert data["steward_email"] == "finance.steward@research-org.ca"
+    assert data["domain"] == "Finance"
+    assert data["dq_score"] == "92%"
+    assert data["dq_status"] == "PASS"
+    assert data["table_type"] == "MANAGED"
+    assert data["updated_at"] == "2026-02-01 12:30:00"
+    assert len(data["columns"]) == 2
+
+
+def test_get_table_handles_none_metadata_gracefully(client):
+    with patch("src.api.routers.tables.queries.get_table_details", return_value=FAKE_COLS), \
+         patch("src.api.routers.tables.queries.get_table_metadata", return_value=None), \
+         _no_cache():
+        resp = client.get("/api/v1/tables/research_org/finance/encumbrances")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["domain"] == "Finance"
+    assert data["description"] is None
+    assert data["steward_email"] is None
+    assert data["dq_score"] is None
+
+
 def test_get_table_returns_cache_hit(client):
-    cached_data = {"full_name": "cat.schema.orders", "columns": [{"column_name": "id", "data_type": "BIGINT", "description": None}]}
+    cached_data = {
+        "full_name": "cat.schema.orders",
+        "description": None,
+        "steward_email": None,
+        "domain": None,
+        "dq_score": None,
+        "dq_status": None,
+        "table_type": None,
+        "updated_at": None,
+        "columns": [{"column_name": "id", "data_type": "BIGINT", "description": None}],
+    }
     with patch("src.api.routers.tables.redis_cache.get", AsyncMock(return_value=cached_data)), \
          patch("src.api.routers.tables.queries.get_table_details") as no_db:
         resp = client.get("/api/v1/tables/cat/schema/orders")

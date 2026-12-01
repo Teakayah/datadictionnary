@@ -22,6 +22,7 @@ from src.api.queries import (
     get_authorized_tables,
     get_lineage,
     get_table_details,
+    get_table_metadata,
     search_metadata,
 )
 from src.db.queries import get_authorized_table_names
@@ -66,6 +67,12 @@ class TestGetAuthorizedTables:
         sql, params = mock_q.call_args[0]
         assert "__no_match__" in sql
         assert params == {}
+
+    def test_includes_coalesced_steward_email(self):
+        with patch("src.api.queries._base_run_query", return_value=pd.DataFrame()) as mock_q:
+            get_authorized_tables(("g1",))
+        sql, _ = mock_q.call_args[0]
+        assert "COALESCE(o.steward_email, m.steward_email) AS steward_email" in sql
 
 
 # ── get_authorized_table_names ────────────────────────────────────────────────
@@ -150,6 +157,86 @@ class TestGetTableDetails:
 
         assert calls[1] == {"fn": "cat.schema.tbl"}
 
+    @patch("src.api.queries._duckdb_available", return_value=False)
+    def test_uses_overrides_tables_helper_for_databricks(self, _mock_duckdb):
+        access_ok = pd.DataFrame([{"n": 1}])
+        cols = pd.DataFrame([{"column_name": "x", "data_type": "INT", "description": ""}])
+        sqls = []
+
+        def _side_effect(sql, params):
+            sqls.append(sql)
+            return access_ok if len(sqls) == 1 else cols
+
+        with patch("src.api.queries._base_run_query", side_effect=_side_effect):
+            get_table_details("cat.schema.tbl", ("g1",))
+
+        assert "user_data." not in sqls[1]
+        assert "business_name_overrides ob" in sqls[1]
+
+
+# ── get_table_metadata ────────────────────────────────────────────────────────
+
+class TestGetTableMetadata:
+    def test_returns_none_when_empty(self):
+        with patch("src.api.queries._base_run_query", return_value=pd.DataFrame()):
+            result = get_table_metadata("research_org.finance.encumbrances", ("finance_group",))
+        assert result is None
+
+    def test_returns_normalized_metadata_and_uses_overrides_tables(self):
+        row_df = pd.DataFrame([{
+            "full_name": "research_org.finance.encumbrances",
+            "schema_name": "finance",
+            "description": "Committed funds",
+            "steward_email": "finance.steward@research-org.ca",
+            "table_type": "MANAGED",
+            "updated_at": pd.Timestamp("2026-01-15 10:00:00"),
+            "dq_score": "92%",
+            "dq_status": "PASS",
+        }])
+        with patch("src.api.queries._duckdb_available", return_value=False), \
+             patch("src.api.queries._base_run_query", return_value=row_df) as mock_q:
+            result = get_table_metadata("research_org.finance.encumbrances", ("finance_group",))
+
+        sql, params = mock_q.call_args[0]
+        assert "user_data." not in sql
+        assert "table_metadata_overrides" in sql
+        assert "data_quality_cache" in sql
+        assert params["fn"] == "research_org.finance.encumbrances"
+        assert params["group_0"] == "finance_group"
+        assert result == {
+            "description": "Committed funds",
+            "steward_email": "finance.steward@research-org.ca",
+            "domain": "Finance",
+            "dq_score": "92%",
+            "dq_status": "PASS",
+            "table_type": "MANAGED",
+            "updated_at": "2026-01-15 10:00:00",
+        }
+
+    def test_normalizes_nan_values_to_none(self):
+        row_df = pd.DataFrame([{
+            "full_name": "research_org.hr.employees",
+            "schema_name": "hr",
+            "description": float("nan"),
+            "steward_email": None,
+            "table_type": "EXTERNAL",
+            "updated_at": pd.NaT,
+            "dq_score": "",
+            "dq_status": float("nan"),
+        }])
+        with patch("src.api.queries._base_run_query", return_value=row_df):
+            result = get_table_metadata("research_org.hr.employees", ("hr_group",))
+
+        assert result == {
+            "description": None,
+            "steward_email": None,
+            "domain": "Hr",
+            "dq_score": None,
+            "dq_status": None,
+            "table_type": "EXTERNAL",
+            "updated_at": None,
+        }
+
 
 # ── search_metadata ───────────────────────────────────────────────────────────
 
@@ -174,6 +261,23 @@ class TestSearchMetadata:
         sql, _ = mock_q.call_args[0]
         assert "UNION ALL" in sql
         assert "columns_metadata" in sql
+
+    def test_sql_uses_case_insensitive_ansi_like_on_tables_and_columns(self):
+        with patch("src.api.queries._base_run_query", return_value=pd.DataFrame()) as mock_q:
+            search_metadata("Encumbrances", ("g1",))
+        sql, params = mock_q.call_args[0]
+        assert params["q"] == "%Encumbrances%"
+        for expr in (
+            "LOWER(COALESCE(m.full_name, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(m.table_name, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(m.comment, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(o.description, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(c.column_name, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(c.comment, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(ob.business_name, '')) LIKE LOWER(%(q)s)",
+            "LOWER(COALESCE(ob.definition, '')) LIKE LOWER(%(q)s)",
+        ):
+            assert expr in sql
 
 
 # ── get_lineage ───────────────────────────────────────────────────────────────
@@ -242,3 +346,78 @@ class TestOverridesTables:
         assert "table_metadata_overrides" in t1
         assert "business_name_overrides" in t2
         assert "user_data" not in t1
+
+
+class TestDuckDBExecution:
+    def test_api_queries_execute_end_to_end_on_duckdb(self, monkeypatch):
+        import duckdb
+        from src.db.duckdb_adapter import _initialize_schema, _to_duckdb_sql
+
+        with duckdb.connect() as db:
+            db.execute("ATTACH ':memory:' AS data_governance")
+            db.execute("ATTACH ':memory:' AS user_data")
+            _initialize_schema(db)
+            db.execute("CREATE SCHEMA data_governance.dictionary_cache")
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.tables_metadata AS
+                SELECT
+                    'research_org.finance.encumbrances' AS full_name,
+                    'research_org' AS catalog_name,
+                    'finance' AS schema_name,
+                    'encumbrances' AS table_name,
+                    'MANAGED' AS table_type,
+                    'Committed but unspent funds' AS comment,
+                    TIMESTAMP '2026-01-15 10:00:00' AS updated_at,
+                    'finance.steward@research-org.ca' AS steward_email
+            """)
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.columns_metadata AS
+                SELECT
+                    'research_org.finance.encumbrances' AS table_full_name,
+                    'encumbrance_id' AS column_name,
+                    'BIGINT' AS data_type,
+                    'Primary key' AS comment
+            """)
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.permissions_cache AS
+                SELECT
+                    'research_org.finance.encumbrances' AS table_full_name,
+                    'finance_group' AS principal,
+                    'SELECT' AS privilege
+            """)
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.data_quality_cache AS
+                SELECT
+                    'research_org.finance.encumbrances' AS table_full_name,
+                    '94%' AS dq_score,
+                    'PASS' AS last_run_status,
+                    '2h ago' AS freshness
+            """)
+
+            monkeypatch.setattr("src.api.queries._duckdb_available", lambda: True)
+            monkeypatch.setattr(
+                "src.api.queries._base_run_query",
+                lambda sql, params=None: db.execute(*_to_duckdb_sql(sql, params or {})).fetchdf(),
+            )
+
+            tbls = get_authorized_tables(("finance_group",))
+            assert len(tbls) == 1
+            assert tbls.iloc[0]["steward_email"] == "finance.steward@research-org.ca"
+
+            cols = get_table_details("research_org.finance.encumbrances", ("finance_group",))
+            assert cols is not None and list(cols["column_name"]) == ["encumbrance_id"]
+
+            meta = get_table_metadata("research_org.finance.encumbrances", ("finance_group",))
+            assert meta == {
+                "description": "Committed but unspent funds",
+                "steward_email": "finance.steward@research-org.ca",
+                "domain": "Finance",
+                "dq_score": "94%",
+                "dq_status": "PASS",
+                "table_type": "MANAGED",
+                "updated_at": "2026-01-15 10:00:00",
+            }
+
+            hits = search_metadata("Encumbrances", ("finance_group",))
+            assert "research_org.finance.encumbrances" in set(hits["full_name"])
+            assert get_table_metadata("research_org.finance.encumbrances", ("hr_group",)) is None

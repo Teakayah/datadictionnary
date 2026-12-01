@@ -16,6 +16,7 @@
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
         "tag": { "type": "string" },
+        "digest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
         "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
         "pullSecrets": {
           "type": "array",
@@ -48,6 +49,7 @@
         "replicas": { "type": "integer", "minimum": 1 },
         "strategyType": { "type": "string", "enum": ["Recreate", "RollingUpdate"] },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "baseUrlPath": { "type": "string", "pattern": "^([a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*)?$" },
         "resources": { "type": "object" },
         "nodeSelector": { "type": "object" },
         "tolerations": { "type": "array" }
@@ -61,6 +63,7 @@
         "replicas": { "type": "integer", "minimum": 1 },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "workers": { "type": "integer", "minimum": 1 },
+        "userDataPath": { "type": "string" },
         "resources": { "type": "object" },
         "hpa": {
           "type": "object",

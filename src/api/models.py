@@ -18,6 +18,8 @@ class TableSummary(BaseModel):
     schema_name: str
     table_name: str
     table_description: Optional[str] = None
+    steward_email: Optional[str] = None
+    domain: Optional[str] = None
     table_type: Optional[str] = None
     dq_score: Optional[str] = None
     dq_status: Optional[str] = None
@@ -34,6 +36,13 @@ class ColumnInfo(BaseModel):
 class TableDetail(BaseModel):
     """Detailed table metadata including a comprehensive list of its columns."""
     full_name: str
+    description: Optional[str] = None
+    steward_email: Optional[str] = None
+    domain: Optional[str] = None
+    dq_score: Optional[str] = None
+    dq_status: Optional[str] = None
+    table_type: Optional[str] = None
+    updated_at: Optional[str] = None
     columns: list[ColumnInfo]
 
 

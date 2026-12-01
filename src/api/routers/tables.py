@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from src.api import queries
@@ -12,6 +13,29 @@ from src.cache import redis_cache
 router = APIRouter(prefix="/tables", tags=["tables"])
 
 
+def _clean_field(val: object) -> object:
+    """Convert pandas NaN/NaT values to None for JSON/Pydantic compatibility."""
+    if val is None:
+        return None
+    try:
+        if pd.isna(val):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return val
+
+
+def _normalize_table_summary_row(row: dict) -> dict:
+    """Normalize NaN/timestamp values and populate derived domain on a table row."""
+    cleaned = {k: _clean_field(v) for k, v in row.items()}
+    if cleaned.get("updated_at") is not None:
+        cleaned["updated_at"] = str(cleaned["updated_at"])
+    if not cleaned.get("domain"):
+        schema_name = str(cleaned.get("schema_name") or "")
+        cleaned["domain"] = schema_name.title() or None
+    return cleaned
+
+
 @router.get("", response_model=list[TableSummary])
 async def list_tables(user: AuthenticatedUser = Depends(get_current_user)):
     """List all tables the caller is authorized to access."""
@@ -21,7 +45,11 @@ async def list_tables(user: AuthenticatedUser = Depends(get_current_user)):
         return cached
 
     df = await asyncio.to_thread(queries.get_authorized_tables, groups)
-    result = df.to_dict(orient="records") if df is not None and not df.empty else []
+    result = (
+        [_normalize_table_summary_row(row) for row in df.to_dict(orient="records")]
+        if df is not None and not df.empty
+        else []
+    )
     await redis_cache.set(ck, result, ttl=600)
     return result
 
@@ -33,7 +61,7 @@ async def get_table(
     table: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Return column metadata for a specific table (404 if not found or access denied)."""
+    """Return column and table metadata for a specific table (404 if not found or access denied)."""
     full_name = f"{catalog}.{schema}.{table}"
     groups = tuple(user.groups)
     ck = redis_cache.cache_key("api_table_detail", full_name, groups)
@@ -47,14 +75,32 @@ async def get_table(
             detail=f"Table '{full_name}' not found or access denied.",
         )
 
+    meta = await asyncio.to_thread(queries.get_table_metadata, full_name, groups)
+    if not isinstance(meta, dict):
+        meta = {}
+
     columns = [
         ColumnInfo(
             column_name=row["column_name"],
             data_type=row["data_type"],
-            description=row.get("description"),
+            description=_clean_field(row.get("description")),
         )
         for row in cols_df.to_dict(orient="records")
     ]
-    result = TableDetail(full_name=full_name, columns=columns).model_dump()
+    result = TableDetail(
+        full_name=full_name,
+        description=_clean_field(meta.get("description")),
+        steward_email=_clean_field(meta.get("steward_email")),
+        domain=_clean_field(meta.get("domain")) or (schema.title() if schema else None),
+        dq_score=_clean_field(meta.get("dq_score")),
+        dq_status=_clean_field(meta.get("dq_status")),
+        table_type=_clean_field(meta.get("table_type")),
+        updated_at=(
+            str(meta["updated_at"])
+            if _clean_field(meta.get("updated_at")) is not None
+            else None
+        ),
+        columns=columns,
+    ).model_dump()
     await redis_cache.set(ck, result, ttl=600)
     return result

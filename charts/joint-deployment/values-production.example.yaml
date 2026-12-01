@@ -1,0 +1,31 @@
+# Copy to your release values and populate both repositories and image digests.
+# Provision the named Kubernetes Secrets and the Portal ConfigMap beforehand.
+profile: production
+
+data-dictionary:
+  image:
+    repository: ghcr.io/teakayah/datadictionnary
+    digest: ""
+  storage:
+    storageClassName: ""
+  secrets:
+    existingSecret: dd-secrets
+  config:
+    redirectUri: https://data.example.org/dictionary/
+    apiAudience: api://replace-with-shared-audience
+    allowedOrigins: https://data.example.org
+
+data-portal:
+  image:
+    repository: ghcr.io/teakayah/dataportal
+    digest: ""
+  configMap:
+    name: dd-portal-config
+  secrets:
+    name: dd-portal-secrets
+  app:
+    allowedOrigins: [https://data.example.org]
+  ingress:
+    host: data.example.org
+    tls:
+      secretName: dd-tls-cert

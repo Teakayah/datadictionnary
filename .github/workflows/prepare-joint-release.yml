@@ -1,0 +1,125 @@
+name: Prepare joint production release
+
+on:
+  workflow_dispatch:
+    inputs:
+      portal_ref:
+        description: Portal source revision for the release chart
+        required: true
+        type: string
+      dictionary_image:
+        description: Dictionary image as ghcr.io/owner/image@sha256:digest
+        required: true
+        type: string
+      portal_image:
+        description: Portal image as ghcr.io/owner/image@sha256:digest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DICTIONARY_RELEASE_IMAGE: ${{ inputs.dictionary_image }}
+      PORTAL_RELEASE_IMAGE: ${{ inputs.portal_image }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: dictionary
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: dictionary
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Teakayah/dataportal
+          ref: ${{ inputs.portal_ref }}
+          token: ${{ secrets.PORTAL_READ_TOKEN || github.token }}
+          path: dataportal
+          persist-credentials: false
+      - name: Record release image digests and chart source revisions
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "joint-release"
+          evidence.mkdir()
+          values = {}
+          sources = {}
+          for chart, variable, source in (
+              ("data-dictionary", "DICTIONARY_RELEASE_IMAGE", "."),
+              ("data-portal", "PORTAL_RELEASE_IMAGE", "../dataportal"),
+          ):
+              ref = os.environ[variable]
+              if not re.fullmatch(r"ghcr\.io/[a-z0-9][a-z0-9._/-]+@sha256:[a-f0-9]{64}", ref):
+                  raise SystemExit(f"{variable} must contain a GHCR repository and SHA-256 digest")
+              repository, digest = ref.split("@", 1)
+              values[chart] = {"image": {"repository": repository, "digest": digest}}
+              sources[chart] = subprocess.check_output(
+                  ["git", "-C", source, "rev-parse", "HEAD"], text=True,
+              ).strip()
+          (evidence / "images.values.json").write_text(json.dumps(values, indent=2) + "\n")
+          (evidence / "chart-source-revisions.json").write_text(json.dumps(sources, indent=2) + "\n")
+          PY
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.JOINT_REGISTRY_READ_TOKEN || github.token }}
+      - name: Pull the approved image pair
+        run: |
+          docker pull "$DICTIONARY_RELEASE_IMAGE"
+          docker pull "$PORTAL_RELEASE_IMAGE"
+      - name: Scan Dictionary image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ inputs.dictionary_image }}
+          format: sarif
+          output: ${{ runner.temp }}/joint-release/dictionary-trivy.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Scan Portal image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ inputs.portal_image }}
+          format: sarif
+          output: ${{ runner.temp }}/joint-release/portal-trivy.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Test the exact image pair against the synthetic catalog
+        run: |
+          compose=(docker compose -f compose.joint-demo.yml -f compose.release-verification.yml)
+          cleanup() {
+            "${compose[@]}" logs --no-color || true
+            "${compose[@]}" down
+          }
+          trap cleanup EXIT
+          "${compose[@]}" up --no-build --wait --wait-timeout 300
+          "${compose[@]}" exec -T dd-api python scripts/check_joint_demo.py \
+            --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080 \
+            | tee "${RUNNER_TEMP}/joint-release/smoke-test.log"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Package the digest-pinned release
+        run: |
+          evidence="${RUNNER_TEMP}/joint-release"
+          python3 scripts/package_joint_chart.py --destination "$evidence"
+          helm lint "$evidence/joint-deployment-0.1.0.tgz" --strict -f "$evidence/images.values.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: joint-production-release
+          path: ${{ runner.temp }}/joint-release/
+          if-no-files-found: error

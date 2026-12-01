@@ -1,0 +1,14 @@
+{{- $dictionary := index .Values "data-dictionary" -}}
+{{- $portal := index .Values "data-portal" -}}
+{{- if eq .Values.profile "production" -}}
+  {{- if or (ne $dictionary.config.environment "production") (ne $portal.app.environment "production") $dictionary.config.features.enableMockAuth $dictionary.config.features.demoData $portal.app.enableMockAuth $portal.app.demoData -}}
+    {{- fail "production requires live configuration for both applications" -}}
+  {{- end -}}
+  {{- range $name, $image := dict "data-dictionary" $dictionary.image "data-portal" $portal.image -}}
+    {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" ($image.digest | default "")) -}}
+      {{- fail (printf "production requires %s.image.digest in the approved release values" $name) -}}
+    {{- end -}}
+  {{- end -}}
+{{- else if ne .Values.profile "showcase" -}}
+  {{- fail "profile must be production or showcase" -}}
+{{- end -}}

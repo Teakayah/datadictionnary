@@ -1,0 +1,68 @@
+profile: showcase
+
+data-dictionary:
+  image:
+    repository: joint-demo-dictionary
+    tag: local
+    pullPolicy: Never
+  app:
+    baseUrlPath: ""
+  api:
+    replicas: 1
+    workers: 1
+    hpa:
+      enabled: false
+    pdb:
+      enabled: false
+  syncWorker:
+    enabled: false
+  cronJob:
+    enabled: false
+  redis:
+    enabled: false
+  storage:
+    accessModes: [ReadWriteOnce]
+  demoCatalog:
+    enabled: true
+  config:
+    environment: development
+    redirectUri: http://localhost:8501/
+    duckdbPath: /data/joint-catalog.duckdb
+    features:
+      enableMockAuth: true
+  secrets:
+    create: true
+    existingSecret: ""
+    data:
+      TENANT_ID: demo-tenant
+      CLIENT_ID: demo-client
+      CLIENT_SECRET: demo-placeholder
+      ADMIN_GROUPS: mock_admin_group
+      EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
+
+data-portal:
+  image:
+    repository: joint-demo-portal
+    tag: local
+    pullPolicy: Never
+  app:
+    environment: development
+    enableMockAuth: true
+    demoData: true
+    ddAppUrl: http://localhost:8501
+    allowedOrigins: [http://localhost:8000, http://127.0.0.1:8000]
+    demoPersonasConfigMap: dd-demo-personas
+  configMap:
+    create: true
+    data:
+      tenantId: demo-tenant
+      clientId: demo-client
+      redirectUri: http://localhost:8000/api/v1/auth/callback
+  secrets:
+    create: true
+  ingress:
+    enabled: false
+  autoscaling:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false

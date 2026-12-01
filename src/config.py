@@ -31,11 +31,12 @@ MAX_DEFINITION_LEN    = 2000  # column/table definition — paragraph-length
 DUCKDB_PATH = os.getenv("DUCKDB_PATH", "")
 # User data (comments, overrides, audit) lives in a separate persistent file
 # that is never swapped by the nightly sync job.
-USER_DATA_PATH = (
+_DEFAULT_USER_DATA_PATH = (
     DUCKDB_PATH.replace(".duckdb", "_user_data.duckdb")
     if ".duckdb" in DUCKDB_PATH
     else DUCKDB_PATH + "_user_data.duckdb"
 ) if DUCKDB_PATH else ""
+USER_DATA_PATH = os.getenv("DUCKDB_USER_DATA_PATH") or _DEFAULT_USER_DATA_PATH
 
 # ── Pipelines feature gate ───────────────────────────────────────────────────
 # Disabled by default: the Pipelines tab needs 3 service-principal credentials

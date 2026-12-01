@@ -1,0 +1,11 @@
+{{- if eq .Values.profile "showcase" }}
+{{- $portal := index .Values "data-portal" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ required "set data-portal.app.demoPersonasConfigMap in the showcase profile" $portal.app.demoPersonasConfigMap }}
+  namespace: {{ .Release.Namespace }}
+data:
+  personas.json: |
+    {{- required "package the parent chart with scripts/package_joint_chart.py" (.Files.Get "files/personas.json") | nindent 4 }}
+{{- end }}

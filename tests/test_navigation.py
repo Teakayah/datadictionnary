@@ -239,7 +239,7 @@ class TestAuthSecurity:
         at.run()
         assert at.session_state["authenticated"] is True
         assert "finance_group" in at.session_state["user_groups"]
-        assert at.session_state["user_name"] == "Finance User"
+        assert at.session_state["user_name"] == "Finance Analyst"
 
     def test_auth_persists_across_tab_navigation(self):
         """After login, switching tabs via query params must NOT require re-auth.

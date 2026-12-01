@@ -6,11 +6,26 @@ Caching is handled by Redis at the endpoint/tool level instead.
 
 from __future__ import annotations
 
+from typing import Optional
+
 import pandas as pd
 
 from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.db.duckdb_adapter import _duckdb_available
 from src.db.queries import _base_run_query
+
+
+def _clean_optional_str(val: object) -> Optional[str]:
+    """Normalize NaN/NaT/empty scalars to None and timestamps to str."""
+    if val is None:
+        return None
+    try:
+        if pd.isna(val):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(val)
+    return text if text != "" else None
 
 
 def _group_clause(groups: tuple[str, ...]) -> tuple[str, dict]:
@@ -63,6 +78,7 @@ def get_authorized_tables(groups: tuple[str, ...]) -> pd.DataFrame:
         SELECT DISTINCT
             m.full_name, m.catalog_name, m.schema_name, m.table_name,
             COALESCE(o.description, m.comment) AS table_description,
+            COALESCE(o.steward_email, m.steward_email) AS steward_email,
             m.table_type, m.updated_at,
             COALESCE(dq.dq_score, '') AS dq_score,
             COALESCE(dq.last_run_status, '') AS dq_status
@@ -92,16 +108,56 @@ def get_table_details(full_name: str, groups: tuple[str, ...]) -> pd.DataFrame |
     if check.empty or int(check.iloc[0]["n"]) == 0:
         return None
 
+    _, col_ovr = _overrides_tables()
     sql_cols = f"""
         SELECT c.column_name, c.data_type,
                COALESCE(ob.definition, c.comment) AS description
         FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.columns_metadata c
-        LEFT JOIN user_data.business_name_overrides ob
+        LEFT JOIN {col_ovr} ob
           ON ob.table_full_name = c.table_full_name AND ob.column_name = c.column_name
         WHERE c.table_full_name = %(fn)s
         ORDER BY c.column_name
     """  # nosec B608
     return _base_run_query(sql_cols, {"fn": full_name})
+
+
+def get_table_metadata(full_name: str, groups: tuple[str, ...]) -> dict | None:
+    """Return enriched table-level metadata for an authorized table, or None."""
+    ph, params = _group_clause(groups)
+    params["fn"] = full_name
+    tbl_ovr, _ = _overrides_tables()
+    sql = f"""
+        SELECT DISTINCT
+            m.full_name, m.schema_name,
+            COALESCE(o.description, m.comment) AS description,
+            COALESCE(o.steward_email, m.steward_email) AS steward_email,
+            m.table_type, m.updated_at,
+            COALESCE(dq.dq_score, '') AS dq_score,
+            COALESCE(dq.last_run_status, '') AS dq_status
+        FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata m
+        JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON m.full_name = p.table_full_name
+        LEFT JOIN {tbl_ovr} o ON m.full_name = o.table_full_name
+        LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq ON m.full_name = dq.table_full_name
+        WHERE m.full_name = %(fn)s
+          AND (p.principal IN ({ph}) OR p.principal = 'SELECT_ALL_USERS')
+        LIMIT 1
+    """  # nosec B608
+    df = _base_run_query(sql, params)
+    if df is None or df.empty:
+        return None
+
+    row = df.iloc[0]
+    schema_name = _clean_optional_str(row.get("schema_name"))
+    domain = _clean_optional_str(row.get("domain")) or (schema_name.title() if schema_name else None)
+    return {
+        "description": _clean_optional_str(row.get("description")),
+        "steward_email": _clean_optional_str(row.get("steward_email")),
+        "domain": domain,
+        "dq_score": _clean_optional_str(row.get("dq_score")),
+        "dq_status": _clean_optional_str(row.get("dq_status")),
+        "table_type": _clean_optional_str(row.get("table_type")),
+        "updated_at": _clean_optional_str(row.get("updated_at")),
+    }
 
 
 def search_metadata(query: str, groups: tuple[str, ...]) -> pd.DataFrame:
@@ -130,7 +186,12 @@ def search_metadata(query: str, groups: tuple[str, ...]) -> pd.DataFrame:
         JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON m.full_name = p.table_full_name
         LEFT JOIN {tbl_ovr} o ON m.full_name = o.table_full_name
         LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq ON m.full_name = dq.table_full_name
-        WHERE (m.table_name LIKE %(q)s OR m.comment LIKE %(q)s OR o.description LIKE %(q)s)
+        WHERE (
+            LOWER(COALESCE(m.full_name, '')) LIKE LOWER(%(q)s)
+            OR LOWER(COALESCE(m.table_name, '')) LIKE LOWER(%(q)s)
+            OR LOWER(COALESCE(m.comment, '')) LIKE LOWER(%(q)s)
+            OR LOWER(COALESCE(o.description, '')) LIKE LOWER(%(q)s)
+        )
           AND (p.principal IN ({ph}) OR p.principal = 'SELECT_ALL_USERS')
 
         UNION ALL
@@ -147,8 +208,12 @@ def search_metadata(query: str, groups: tuple[str, ...]) -> pd.DataFrame:
         JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata t ON c.table_full_name = t.full_name
         LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq ON c.table_full_name = dq.table_full_name
         LEFT JOIN {col_ovr} ob ON ob.table_full_name = c.table_full_name AND ob.column_name = c.column_name
-        WHERE (c.column_name LIKE %(q)s OR c.comment LIKE %(q)s
-               OR ob.business_name LIKE %(q)s OR ob.definition LIKE %(q)s)
+        WHERE (
+            LOWER(COALESCE(c.column_name, '')) LIKE LOWER(%(q)s)
+            OR LOWER(COALESCE(c.comment, '')) LIKE LOWER(%(q)s)
+            OR LOWER(COALESCE(ob.business_name, '')) LIKE LOWER(%(q)s)
+            OR LOWER(COALESCE(ob.definition, '')) LIKE LOWER(%(q)s)
+        )
           AND (p.principal IN ({ph}) OR p.principal = 'SELECT_ALL_USERS')
 
         LIMIT 50

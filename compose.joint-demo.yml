@@ -1,0 +1,115 @@
+name: joint-dictionary-demo
+
+x-dictionary-demo-env: &dictionary-demo-env
+  ENVIRONMENT: development
+  ENABLE_MOCK_AUTH: "true"
+  DEMO_DATA: "false"
+  DUCKDB_PATH: /catalog/joint-catalog.duckdb
+
+services:
+  dd-seed:
+    image: joint-demo-dictionary:local
+    pull_policy: build
+    build:
+      context: .
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s "$${DUCKDB_PATH}" ]; then
+          python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$${DUCKDB_PATH}"
+        fi
+    environment:
+      <<: *dictionary-demo-env
+      DUCKDB_PATH: /data/joint-catalog.duckdb
+    healthcheck:
+      disable: true
+    volumes:
+      - catalog:/data
+
+  dd-app:
+    image: joint-demo-dictionary:local
+    pull_policy: never
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      <<: *dictionary-demo-env
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
+      ADMIN_GROUPS: mock_admin_group
+      EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
+    volumes:
+      - catalog:/catalog:ro
+      - dictionary-state:/data
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
+
+  dd-api:
+    image: joint-demo-dictionary:local
+    pull_policy: never
+    command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      <<: *dictionary-demo-env
+      DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
+      TENANT_ID: demo-tenant
+      CLIENT_ID: demo-client
+    volumes:
+      - catalog:/catalog:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--header", "Authorization: Bearer mock-finance", "http://127.0.0.1:8080/api/v1/tables/research_org/finance/encumbrances"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 8
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
+
+  dd-portal:
+    image: joint-demo-portal:local
+    pull_policy: build
+    build:
+      context: ${PORTAL_SOURCE:-../dataportal}
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      DEMO_DATA: "true"
+      DD_API_URL: http://dd-api:8080
+      DD_APP_URL: http://localhost:8501
+      DD_DEMO_PERSONAS_PATH: /app/demo/personas.json
+      USER_DATA_PATH: /data/portal.duckdb
+    volumes:
+      - portal-state:/data
+      - type: bind
+        source: ./src/demo/personas.json
+        target: /app/demo/personas.json
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      dd-api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          expected = json.loads(Path("/app/demo/personas.json").read_text())
+          with urlopen("http://127.0.0.1:8000/api/v1/auth/personas", timeout=2) as response:
+              actual = {persona["id"]: persona["groups"] for persona in json.load(response)}
+          assert actual == {key: persona["groups"] for key, persona in expected.items()}
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  catalog:
+  dictionary-state:
+  portal-state:

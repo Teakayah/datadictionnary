@@ -350,7 +350,7 @@ class TestRenderSigninPage:
         mock_selectbox.assert_called_once()
         mock_button.assert_called_once()
         assert mock_session["authenticated"] is True
-        assert mock_session["user_groups"] == ["finance_group", "SELECT_ALL_USERS"]
+        assert mock_session["user_groups"] == ["finance_group", "all_employees", "SELECT_ALL_USERS"]
         assert mock_session["user_name"] == "auth.mock_user_name"
         assert mock_session["user_email"] == "finance.user@research-org.ca"
         mock_rerun.assert_called_once()
@@ -684,3 +684,18 @@ class TestParseGroups:
         """_parse_groups ignores empty items between commas."""
         from src.auth import _parse_groups
         assert _parse_groups("admin,,user, ,editor,") == frozenset({"admin", "user", "editor"})
+
+
+class TestDemoPersonasAlignment:
+    def test_demo_personas_have_expected_keys_and_admin_group(self):
+        from src.demo.personas import DEMO_PERSONAS
+
+        assert set(DEMO_PERSONAS) == {"finance", "research", "hr", "it", "admin"}
+        for key, persona in DEMO_PERSONAS.items():
+            assert persona["name"]
+            assert persona["email"].endswith("@research-org.ca")
+            assert "SELECT_ALL_USERS" in persona["groups"]
+            assert "all_employees" in persona["groups"]
+            if key != "admin":
+                assert f"{key}_group" in persona["groups"]
+        assert "mock_admin_group" in DEMO_PERSONAS["admin"]["groups"]

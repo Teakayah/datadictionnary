@@ -703,6 +703,21 @@ def render_search_page(query_groups: tuple) -> None:
             _help += "\n\n" + t("help.search_extra_admin")
         st.markdown(_help)
 
+    linked_table = st.query_params.get("table")
+    if linked_table and "dd_nav_select" not in st.session_state:
+        if st.button(t("search.back_to_results_btn"), key="linked_table_back"):
+            del st.query_params["table"]
+            st.rerun()
+        if linked_table not in _auth_full_names:
+            st.error(t("detail.unauthorized"))
+            return
+        selected, full_name = _resolve_selected_table_row(linked_table, _pd.DataFrame(), _all_tables)
+        if selected is not None:
+            _render_detail_panel(selected, full_name, query_groups)
+        return
+    if linked_table:
+        del st.query_params["table"]
+
     if "dd_search_override" in st.session_state:
         _over_q = st.session_state.pop("dd_search_override")
         st.session_state["catalog_search"] = _over_q

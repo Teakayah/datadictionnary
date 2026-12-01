@@ -1,0 +1,108 @@
+name: Verify joint deployment
+
+on:
+  push:
+    branches: [demo/joint-deployment]
+  workflow_dispatch:
+    inputs:
+      portal_ref:
+        description: Data Portal branch, tag, or commit to test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  joint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: dictionary
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: dictionary
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Teakayah/dataportal
+          ref: ${{ inputs.portal_ref || 'demo/joint-deployment' }}
+          token: ${{ secrets.PORTAL_READ_TOKEN || github.token }}
+          path: dataportal
+          persist-credentials: false
+      - name: Record the source pair
+        run: |
+          git log -1 --oneline
+          git -C ../dataportal log -1 --oneline
+      - name: Build and check the joint Compose demo
+        run: |
+          docker compose -f compose.joint-demo.yml config -q
+          docker compose -f compose.joint-demo.yml up --build --wait --wait-timeout 300
+          docker compose -f compose.joint-demo.yml exec -T dd-api python scripts/check_joint_demo.py \
+            --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080 --pin-test-table
+      - name: Recreate the apps with the existing catalog
+        run: |
+          docker compose -f compose.joint-demo.yml down
+          docker compose -f compose.joint-demo.yml up --wait --wait-timeout 300
+          docker compose -f compose.joint-demo.yml exec -T dd-api python scripts/check_joint_demo.py \
+            --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080 --expect-test-pin
+      - name: Collect Compose logs and stop the demo
+        if: always()
+        run: |
+          docker compose -f compose.joint-demo.yml logs --no-color
+          docker compose -f compose.joint-demo.yml down
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: joint
+      - name: Load the locally built app images into Kubernetes
+        run: kind load docker-image --name joint joint-demo-dictionary:local joint-demo-portal:local
+      - name: Package and lint both chart profiles
+        run: |
+          python3 scripts/package_joint_chart.py --destination "${RUNNER_TEMP}"
+          bundle="${RUNNER_TEMP}/joint-deployment-0.1.0.tgz"
+          helm lint "$bundle" --strict -f charts/joint-deployment/values-showcase.yaml
+          # Exercise the production rendering with digest-shaped values only.
+          digest="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          helm lint "$bundle" --strict \
+            --set-string "data-dictionary.image.digest=$digest" \
+            --set-string "data-portal.image.digest=$digest"
+      - name: Verify Kubernetes install, upgrade, and rollback
+        run: |
+          bundle="${RUNNER_TEMP}/joint-deployment-0.1.0.tgz"
+          showcase=charts/joint-deployment/values-showcase.yaml
+          check_release() {
+            kubectl -n joint-demo port-forward svc/dd-portal-service 18000:8000 > "${RUNNER_TEMP}/portal-forward.log" 2>&1 &
+            portal_pid=$!
+            kubectl -n joint-demo port-forward svc/dd-api 18080:8080 > "${RUNNER_TEMP}/dictionary-forward.log" 2>&1 &
+            dictionary_pid=$!
+            trap 'kill "$portal_pid" "$dictionary_pid" 2>/dev/null || true' EXIT
+            curl --fail --silent --retry 8 --retry-connrefused http://127.0.0.1:18000/health/ready
+            curl --fail --silent --retry 8 --retry-connrefused http://127.0.0.1:18080/health/ready
+            python3 scripts/check_joint_demo.py --portal http://127.0.0.1:18000 \
+              --dictionary-api http://127.0.0.1:18080 "$@"
+            kill "$portal_pid" "$dictionary_pid"
+            wait "$portal_pid" "$dictionary_pid" 2>/dev/null || true
+            trap - EXIT
+          }
+          helm upgrade --install joint "$bundle" -n joint-demo --create-namespace \
+            -f "$showcase" --wait --wait-for-jobs --timeout 10m
+          check_release --pin-test-table
+          helm upgrade joint "$bundle" -n joint-demo -f "$showcase" \
+            --set data-dictionary.config.logLevel=WARNING \
+            --set 'data-portal.app.allowedOrigins={http://localhost:8000,http://127.0.0.1:8000,http://localhost:18000}' \
+            --wait --wait-for-jobs --timeout 10m
+          check_release --expect-test-pin
+          helm rollback joint 1 -n joint-demo --wait --wait-for-jobs --timeout 10m
+          check_release --expect-test-pin
+      - name: Collect Kubernetes diagnostics
+        if: failure()
+        run: |
+          kubectl -n joint-demo get pods,services,pvc,jobs -o wide || true
+          kubectl -n joint-demo get events --sort-by=.lastTimestamp || true
+          kubectl -n joint-demo logs -l app.kubernetes.io/instance=joint --all-containers --tail=100 || true

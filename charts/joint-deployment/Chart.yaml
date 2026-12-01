@@ -1,0 +1,10 @@
+apiVersion: v2
+name: joint-deployment
+description: Deploys Data Dictionary and Data Portal together
+type: application
+version: 0.1.0
+dependencies:
+  - name: data-dictionary
+    version: 0.1.0
+  - name: data-portal
+    version: 0.1.0

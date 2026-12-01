@@ -43,6 +43,7 @@ import streamlit as st
 from src.config import (
     CLIENT_ID, AUTHORITY, CLIENT_SECRET, SCOPE, REDIRECT_URI, MOCK_DEPT, is_demo_mode,
 )
+from src.demo.personas import DEMO_PERSONAS
 from src.i18n import t
 from src.ui.header import render_footer, MS_LOGO_SVG
 
@@ -233,21 +234,9 @@ def render_signin_page(auth_url: Optional[str] = None, mock: bool = False):
         """, unsafe_allow_html=True)
 
         if mock:
-            _MOCK_DEPTS = {
-                "finance":  (["finance_group",  "SELECT_ALL_USERS"], "finance.user@research-org.ca"),
-                "research": (["research_group", "SELECT_ALL_USERS"], "research.user@research-org.ca"),
-                "hr":       (["hr_group",        "SELECT_ALL_USERS"], "hr.user@research-org.ca"),
-                "it":       (["it_group",        "SELECT_ALL_USERS"], "it.user@research-org.ca"),
-                "admin":    (
-                    ["finance_group", "research_group", "hr_group", "it_group",
-                     "SELECT_ALL_USERS", "finance_dept_id", "all_employees_id",
-                     "mock_admin_group"],
-                    "admin@research-org.ca",
-                ),
-            }
             # Fallback handling in case MOCK_DEPT uses Title Case from old env config
-            _default_dept = MOCK_DEPT.lower() if MOCK_DEPT and MOCK_DEPT.lower() in _MOCK_DEPTS else "finance"
-            _dept_opts = list(_MOCK_DEPTS.keys())
+            _default_dept = MOCK_DEPT.lower() if MOCK_DEPT.lower() in DEMO_PERSONAS else "finance"
+            _dept_opts = list(DEMO_PERSONAS)
             _dept_sel = st.selectbox(
                 t("auth.mock_department"),
                 _dept_opts,
@@ -256,11 +245,11 @@ def render_signin_page(auth_url: Optional[str] = None, mock: bool = False):
                 label_visibility="collapsed",
             )
             if st.button(t("auth.sign_in"), use_container_width=True, type="primary"):
-                _groups, _email = _MOCK_DEPTS[_dept_sel]
+                persona = DEMO_PERSONAS[_dept_sel]
                 st.session_state.authenticated = True
-                st.session_state.user_groups   = _groups
+                st.session_state.user_groups   = list(persona["groups"])
                 st.session_state.user_name     = t("auth.mock_user_name", dept=t(f"auth.dept_{_dept_sel}"))
-                st.session_state.user_email    = _email
+                st.session_state.user_email    = persona["email"]
                 st.rerun()
             st.markdown(
                 f'<p class="dd-meta">{t("auth.mock_prompt")}</p>',

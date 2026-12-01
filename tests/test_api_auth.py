@@ -114,9 +114,26 @@ class TestValidateToken:
         user = _run(validate_token("mock-finance"))
         assert isinstance(user, AuthenticatedUser)
         assert user.oid == "mock-oid-finance"
-        assert user.email == "finance@mock.test"
-        assert user.name == "Finance"
-        assert user.groups == ["finance_group", "all_employees"]
+        assert user.email == "finance.user@research-org.ca"
+        assert user.name == "Finance Analyst"
+        assert user.groups == ["finance_group", "all_employees", "SELECT_ALL_USERS"]
+
+    @pytest.mark.parametrize("persona_key", ["finance", "research", "hr", "it", "admin"])
+    def test_mock_auth_matches_demo_personas(self, monkeypatch, persona_key):
+        from src.demo.personas import DEMO_PERSONAS
+
+        _set_mock_auth_env(monkeypatch, True)
+        user = _run(validate_token(f"mock-{persona_key}"))
+        expected = DEMO_PERSONAS[persona_key]
+        assert user.oid == f"mock-oid-{persona_key}"
+        assert user.email == expected["email"]
+        assert user.name == expected["name"]
+        assert user.groups == expected["groups"]
+
+    def test_mock_auth_rejects_unknown_persona(self, monkeypatch):
+        _set_mock_auth_env(monkeypatch, True)
+        with pytest.raises(ValueError, match="Unknown demo persona"):
+            _run(validate_token("mock-unknown"))
 
     def test_missing_audience_raises_runtime_error_in_validate(self, monkeypatch):
         _set_mock_auth_env(monkeypatch, False)

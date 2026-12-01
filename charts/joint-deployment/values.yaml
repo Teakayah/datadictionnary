@@ -1,0 +1,39 @@
+profile: production
+
+data-dictionary:
+  fullnameOverride: dd
+  app:
+    baseUrlPath: dictionary
+  api:
+    userDataPath: ":memory:"
+  ingress:
+    enabled: false
+  storage:
+    storageClassName: ""
+  secrets:
+    create: false
+    existingSecret: dd-secrets
+
+data-portal:
+  fullnameOverride: dd-portal
+  app:
+    ddAppUrl: /dictionary
+    ddApiUrl: http://dd-api:8080
+    ddApiRequired: true
+  configMap:
+    create: false
+    name: dd-portal-config
+  secrets:
+    create: false
+    name: dd-portal-secrets
+  persistence:
+    existingClaim: ""
+    create: true
+  companion:
+    ddServiceName: dd-app
+    ddApiServiceName: dd-api
+    ddApiPodSelector:
+      app.kubernetes.io/name: data-dictionary
+      app.kubernetes.io/component: api
+  ingress:
+    enableSnippetHeaders: false

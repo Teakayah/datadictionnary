@@ -73,6 +73,24 @@ Open [Data Dictionary](http://127.0.0.1:8501) on the machine running Docker. Cho
 Open **Health** to compare documentation coverage by persona. Each department sees its own schema and its 600 tables. The demo Admin persona has grants for all four schemas.
 The **Catalog** browser uses the same grants to filter its catalog and schema tree.
 
+#### Joint demo with Data Portal
+
+Put compatible Data Dictionary and Data Portal checkouts in sibling folders, then run this PowerShell command from Dictionary with Docker in Linux container mode.
+
+```powershell
+.\scripts\start-joint-demo.ps1
+```
+
+Use `-PortalPath` for a checkout stored elsewhere, or `-PortalRef` with a compatible published branch or tag to clone Portal automatically. The launcher builds both applications from their source and seeds the shared 2,400-table catalog once. Open Portal at [localhost:8000](http://localhost:8000) and Dictionary at [localhost:8501](http://localhost:8501). If the standalone Dictionary demo is using port 8501, stop it with `docker compose down` before starting the joint demo.
+
+To verify catalog parity, search, and table permissions across both apps, run the HTTP smoke test from the Dictionary API container.
+
+```powershell
+docker compose -f compose.joint-demo.yml exec -T dd-api python scripts/check_joint_demo.py --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080
+```
+
+For a one-release Kubernetes install of both apps, see the [joint Helm deployment guide](charts/joint-deployment/README.md).
+
 If the first startup is still waiting, run `docker compose logs -f dd-app` in a second terminal to see the catalog generation progress.
 
 Use `docker compose stop` to pause the demo and `docker compose start` to reuse the same container and its data. Use `docker compose down` to remove the demo container and reset its data. To start the optional API and Redis development services as well, add `--profile api` before `up`. API docs are at `http://localhost:8080/docs`.
