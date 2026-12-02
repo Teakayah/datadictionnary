@@ -196,3 +196,51 @@ def test_retry_sync_job_404_when_missing_and_200_when_present(client):
         assert r_ok.status_code == 200
         assert r_ok.json()["status"] == "retried"
         assert r_ok.json()["job_id"] == "job-42"
+
+
+def test_admin_audit_reloads_stale_ro_snapshot_on_snapshot_out_of_date(client, tmp_path, monkeypatch):
+    from platform_core.admin import AUDIT_TABLE_NAME, AdminAuditStore, AuditEvent
+    from platform_core.db import build_snapshot_db
+    from platform_core.redis_client import InMemoryRedisClient
+    from platform_core.sync_worker import InMemoryWarehouseSink, PlatformSyncWorker
+    from src.db.write_behind import (
+        DURABLE_TABLES,
+        DictionaryWriteBehindRuntime,
+        reset_write_behind_runtime,
+        set_write_behind_runtime,
+    )
+
+    monkeypatch.setenv("WRITE_BEHIND_ENABLED", "true")
+    snap_path = tmp_path / "dict_audit.duckdb"
+    tables = (*DURABLE_TABLES, AUDIT_TABLE_NAME)
+    build_snapshot_db(snap_path, {t: [] for t in tables}, "2026-12-01T10:00:00+00:00", generation=0)
+
+    redis_client = InMemoryRedisClient()
+    rt_writer = DictionaryWriteBehindRuntime(redis_client=redis_client, snapshot_path=snap_path)
+    rt_stale = DictionaryWriteBehindRuntime(redis_client=redis_client, snapshot_path=snap_path)
+    AdminAuditStore(rt_writer.outbox, db_manager=rt_writer.snapshot).record_event(
+        AuditEvent(
+            event_id="dd-stale-1",
+            correlation_id="cid-dd-stale",
+            service="data-dictionary",
+            environment="development",
+            actor_email="admin@research-org.ca",
+            actor_role="admin",
+            action="groups_cache.flush",
+            resource="all",
+            outcome="success",
+        )
+    )
+    worker = PlatformSyncWorker(redis_client=redis_client, sink=InMemoryWarehouseSink(), outbox=rt_writer.outbox)
+    assert worker.drain_once().acked == 1
+    assert worker.rebuild_ro_snapshot(snap_path, tables, duckdb_manager=rt_writer.snapshot).generation >= 1
+
+    set_write_behind_runtime(rt_stale)
+    try:
+        resp = client.get("/api/v1/admin/audit", headers={"Authorization": "Bearer mock-ops-viewer"})
+        assert resp.status_code == 200
+        assert any(row["event_id"] == "dd-stale-1" for row in resp.json())
+    finally:
+        rt_writer.snapshot.close()
+        rt_stale.snapshot.close()
+        reset_write_behind_runtime()

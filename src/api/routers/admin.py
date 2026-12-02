@@ -20,7 +20,7 @@ from platform_core.admin import (
 )
 from platform_core.config import get_environment
 from platform_core.http_client import CORRELATION_HEADER, correlation_id_var
-from platform_core.outbox import utc_now_iso
+from platform_core.outbox import SnapshotOutOfDate, utc_now_iso
 from platform_core.redis_client import get_redis_client
 from pydantic import BaseModel, Field
 
@@ -315,12 +315,21 @@ async def admin_audit(
 
                 store = AdminAuditStore(rt.outbox, db_manager=rt.snapshot)
                 seen_ids = {e.get("event_id") for e in events}
-                for ev in store.list_events(
-                    correlation_id=correlation_id,
-                    actor=actor,
-                    action=action,
-                    limit=limit,
-                ):
+                listed_events = []
+                for attempt in range(2):
+                    try:
+                        listed_events = store.list_events(
+                            correlation_id=correlation_id,
+                            actor=actor,
+                            action=action,
+                            limit=limit,
+                        )
+                        break
+                    except SnapshotOutOfDate:
+                        if attempt == 0 and rt.reload_snapshot_if_present():
+                            continue
+                        raise
+                for ev in listed_events:
                     dumped = ev.model_dump()
                     if dumped.get("event_id") not in seen_ids:
                         events.append(dumped)
