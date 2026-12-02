@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from unittest.mock import patch, AsyncMock
 import os
 import importlib
+from types import SimpleNamespace
 
 @pytest.fixture
 def client():
@@ -22,6 +23,27 @@ def test_app_routing_and_cors(client):
     # Test that the lifespan and basic routes are connected properly
     response = client.get("/health/live")
     assert response.status_code == 200
+
+def test_dictionary_login_preserves_table_and_reuses_its_own_session(client, monkeypatch):
+    from fastapi.responses import RedirectResponse
+    from src.api.routers import browser_auth
+
+    def start_login(return_to):
+        assert return_to == "/?table=finance.reporting.sales"
+        return RedirectResponse("https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize")
+
+    browser = SimpleNamespace(
+        session_cookie="fixture-session", login=start_login,
+        manager=SimpleNamespace(get_session=lambda session: {} if not session else {"oid": "alice"}),
+    )
+    monkeypatch.setattr(browser_auth, "browser_auth", lambda: browser)
+    target = "/api/v1/auth/login?table=finance.reporting.sales"
+    response = client.get(target, follow_redirects=False)
+    assert response.headers["location"].startswith("https://login.microsoftonline.com/")
+    client.cookies.set("fixture-session", "dictionary-fixture")
+    response = client.get(target, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?table=finance.reporting.sales"
 
 def test_security_headers_middleware(client):
     response = client.get("/health/live")

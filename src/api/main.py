@@ -24,7 +24,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.auth import _validate_auth_config, validate_token
-from src.api.routers import admin, health, lineage, search, tables
+from src.api.routers import admin, browser_auth, health, lineage, search, tables
 from src.mcp_server.server import _current_user, mcp
 
 # Ensure multi-worker / multi-pod API instances attach user_data in read-only mode by default.
@@ -80,6 +80,7 @@ class _SecurityHeadersMiddleware:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _validate_auth_config()
+    browser_auth.browser_auth()
     yield
 
 
@@ -138,6 +139,7 @@ app.add_middleware(
 )
 
 app.include_router(health.router)
+app.include_router(browser_auth.router)
 app.include_router(tables.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(lineage.router, prefix="/api/v1")

@@ -232,11 +232,16 @@ async def validate_token(token: str) -> AuthenticatedUser:
             algorithms=["RS256"],
             audience=audience,
             issuer=ISSUER,
+            options={"require_exp": True},
         )
     except JWTError as exc:
         logger.warning("JWT validation failed (possible attack or expiry): %s", exc)
         raise ValueError("Invalid token") from exc
 
+    if os.getenv("PLATFORM_AUTH_ENABLED", "").lower() == "true":
+        scope = os.getenv("PLATFORM_AUTH_API_SCOPE", "Dictionary.Access")
+        if claims.get("tid") != TENANT_ID or scope not in str(claims.get("scp") or "").split():
+            raise ValueError("Valid delegated Dictionary access token required")
     oid = claims.get("oid", "")
     email = (
         claims.get("preferred_username")

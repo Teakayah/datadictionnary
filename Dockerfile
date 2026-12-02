@@ -68,3 +68,12 @@ CMD ["streamlit", "run", "app.py", \
      "--server.port=8501", \
      "--server.address=0.0.0.0", \
      "--server.headless=true"]
+
+# Use this target for both the Streamlit UI and FastAPI callback.
+FROM final AS platform-auth
+USER root
+COPY --from=platform_common /packages/platform-core /tmp/platform-core
+RUN pip install --no-cache-dir /tmp/platform-core && rm -rf /tmp/platform-core
+USER appuser
+
+FROM final AS default

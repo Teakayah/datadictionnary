@@ -156,6 +156,8 @@ services:
     pull_policy: build
     build:
       context: ${TABLE_DATA_API_SOURCE:-../table-data-api}
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
       - "127.0.0.1:8090:8000"
     environment:
@@ -203,8 +205,11 @@ services:
       ALLOWED_ORIGINS: http://localhost:8010,http://127.0.0.1:8010
       ENVIRONMENTS_CONFIG: /etc/admin-console/environments.yaml
       STATE_DB_PATH: /data/admin_console.sqlite
+      DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
+      DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
     volumes:
       - admin-console-data:/data
+      - demo-handoff:/demo-handoff:ro
       - type: bind
         source: ./compose.environments.yaml
         target: /etc/admin-console/environments.yaml

@@ -36,6 +36,7 @@ import functools
 import os
 import secrets
 import time
+from urllib.parse import urlencode
 
 import msal
 import streamlit as st
@@ -45,6 +46,7 @@ from src.config import (
 )
 from src.demo.personas import DEMO_PERSONAS
 from src.i18n import t
+from src.platform_auth import browser_auth
 from src.ui.header import render_footer, MS_LOGO_SVG
 
 # Trigger a silent token refresh this many seconds before actual expiry.
@@ -104,12 +106,15 @@ def _clear_auth_session() -> None:
                 "user_groups", "user_name", "user_email", "user_oid",
                 "home_account_id", "_msal_token_cache", "_groups_overage",
                 "_post_login_query_params",
-                "oauth_state", "oauth_nonce", "_prefs_loaded"):
+                "oauth_state", "oauth_nonce", "_prefs_loaded", "_platform_browser_session"):
         st.session_state.pop(key, None)
 
 
 def sign_out(*, clear_query_params: bool = True) -> None:
     """Sign out the current user and reset auth/navigation session state."""
+    auth = browser_auth()
+    if auth is not None:
+        auth.manager.delete_session(st.context.cookies.get(auth.session_cookie, ""))
     _clear_auth_session()
     for key in (
         "group_filter",
@@ -406,6 +411,37 @@ def _restore_deep_link_params() -> None:
                 st.query_params[key] = val
 
 
+def _check_shared_browser_auth(auth) -> None:
+    session_id = st.context.cookies.get(auth.session_cookie, "")
+    session = auth.manager.get_session(session_id)
+    if not session:
+        _clear_auth_session()
+        return_to = "/" + (f"?{urlencode(st.query_params.to_dict())}" if st.query_params else "")
+        render_signin_page(auth_url=f"/api/v1/auth/login?{urlencode({'return_to': return_to})}")
+        st.stop()
+        return
+
+    if st.session_state.get("_platform_browser_session") != session_id:
+        _clear_auth_session()
+        st.session_state["_platform_browser_session"] = session_id
+        st.session_state.authenticated = True
+        st.session_state.user_oid = session["oid"]
+        st.session_state.user_name = session["name"]
+        st.session_state.user_email = session["email"]
+        groups = session["groups"]
+        if session["groups_overage"]:
+            result = auth.manager.acquire_token_silent(session_id, ("User.Read",))
+            if result:
+                groups = _resolve_user_groups(
+                    {"oid": session["oid"], "_claim_names": {"groups": "src1"}}, result["access_token"]
+                )
+        st.session_state.user_groups = groups
+        from src.personalization import _sync_prefs_to_session
+
+        _sync_prefs_to_session()
+        st.session_state["_prefs_loaded"] = True
+
+
 def check_auth():
     """Main authentication gate. Handles OIDC flow and session initialisation.
 
@@ -420,6 +456,10 @@ def check_auth():
            cleared regardless of outcome so a stale code never causes a loop.
         4. Otherwise → generate state/nonce, build auth URL, render sign-in page.
     """
+    auth = browser_auth()
+    if auth is not None:
+        _check_shared_browser_auth(auth)
+        return
     # ── Step 1 & 2: existing session ─────────────────────────────────────────
     if st.session_state.get("auth_token") is not None:
         expires_at = st.session_state.get("token_expires_at", 0)

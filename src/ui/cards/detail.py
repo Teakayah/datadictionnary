@@ -283,6 +283,16 @@ def render_table_business_name_editor(
 
 def _get_caller_bearer_token() -> str:
     """Extract the caller's delegated OAuth access token from session state."""
+    from src.platform_auth import browser_auth
+
+    auth = browser_auth()
+    if auth is not None:
+        scope = os.getenv("PLATFORM_AUTH_TABLE_SCOPE", "").strip()
+        session_id = st.context.cookies.get(auth.session_cookie, "")
+        if not scope or not session_id:
+            return ""
+        result = auth.manager.acquire_token_silent(session_id, (scope,))
+        return str(result["access_token"]) if result else ""
     auth_token = st.session_state.get("auth_token")
     if isinstance(auth_token, dict):
         tok = str(auth_token.get("access_token") or "").strip()

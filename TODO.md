@@ -14,7 +14,7 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 All application, API, UI, security, HA storage, packaging, and synthetic/in-process cross-app tests are implemented and verified. The following **live-cloud staging sign-off items** require provisioned Azure/Databricks infrastructure before production cutover (see [joint-test-runbook.md](docs/joint-test-runbook.md)):
 
 - [ ] **Entra ID tenant app registrations & live OIDC staging proof.**
-  Register dedicated production/staging Entra apps for Data Portal, Data Dictionary, Table Data API (`TableData.Read` + `TableData.Workload.Read`), and Internal Admin Console (`operations_viewer`, `service_operator`, `brand_administrator`, `access_approver`, `admin`), enforce Conditional Access MFA (`amr`), and run live browser/API SSO, logout, and JWKS/OBO flows.
+  Register dedicated production/staging Entra apps for Data Portal, Data Dictionary, Table Data API (`TableData.Read`, `TableData.Admin`, and `TableData.Workload.Read`), and Internal Admin Console (`operations_viewer`, `service_operator`, `brand_administrator`, `access_approver`, `admin`). Enforce MFA through Conditional Access and run live browser/API SSO, logout, claims challenges, and JWKS/OBO flows.
 - [ ] **Live Databricks SQL warehouse with Unity Catalog row filters and column masks.**
   Execute live delegated OBO and managed-identity queries via `table-data-api` (`DatabricksStatementExecutor`) against a staging Unity Catalog table protected by row filters and column masks, confirming `BROWSE` vs `SELECT` isolation and live grant revocation.
 - [ ] **Live Azure API Management (APIM) gateway and Developer Portal.**
@@ -26,8 +26,10 @@ All application, API, UI, security, HA storage, packaging, and synthetic/in-proc
 
 Standardize all four applications onto one Python 3.11 + Streamlit + FastAPI + Entra ID (MSAL) + mandatory Redis (write overlays & `stream:pending_sync`) + read-only DuckDB + SQL Data Warehouse write-back platform with a shared Helm library chart and reusable CI/CD (see [common-platform-standardization-plan.md](docs/common-platform-standardization-plan.md)):
 
-- [ ] **Phase 1 — Create `data-platform-common`** (`platform-core`, `platform-ui`, `platform-constraints.txt`, `charts/platform-app`, reusable GitHub Actions workflows).
+- [x] **Phase 1 — Create `data-platform-common`** (`platform-core`, `platform-ui`, `platform-constraints.txt`, `charts/platform-app`, reusable GitHub Actions workflows).
+  Verified locally with the full shared suite, including Redis AOF restart, overlay drain and snapshot rehydration, per-user theme persistence, and Helm consumer rendering. Ruff, Bandit, dependency audit, and GitHub Actions workflow validation passed. Follow the [staging pilot runbook](docs/joint-test-runbook.md#shared-entra-authentication-pilot) for the live Entra and permission checks tracked separately above.
 - [ ] **Phase 2 — Standardize `table-data-api`** onto `platform-core`, Redis + RO DuckDB + warehouse outbox, `charts/platform-app`, and reusable CI/CD (drop SQLite, `python-jose`, `pydantic-settings`, raw `k8s/`).
+  Table Data API now consumes the shared Entra validator and returns Conditional Access challenges for configured data and management contexts. The distributed storage and shared chart migration are open.
 - [ ] **Phase 3 — Standardize `admin-console`** onto Streamlit (`platform-ui`), `platform-core`, Redis + warehouse audit outbox, `charts/platform-app`, and reusable CI/CD (drop Node/React/`build_frontend.mjs`, SQLite, `python-jose`, raw `k8s/`).
 - [ ] **Phase 4 — Standardize `dataportal`** onto Streamlit (`platform-ui`) + thin FastAPI API, `platform-core`, Redis overlay + warehouse outbox + RO DuckDB snapshots, `charts/platform-app`, and reusable CI/CD (drop Node/React/Vite/`build_frontend.mjs`, `python-jose`, raw `k8s/`).
 - [ ] **Phase 5 — Standardize `datadictionnary-joint-demo`** onto `platform-core` + `platform-ui`, Redis overlay + `stream:pending_sync` + RO DuckDB snapshots, `charts/platform-app`, and reusable CI/CD (drop `requests`, `python-jose`, Postgres HA adapter, raw `k8s/`).
