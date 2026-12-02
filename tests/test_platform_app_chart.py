@@ -118,6 +118,22 @@ def test_values_and_schema_enforce_platform_invariants_without_postgresql():
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(instance=bad_mock, schema=schema)
 
+    # All-zero placeholder tenantId/clientId in production must fail
+    bad_placeholder = copy.deepcopy(base)
+    bad_placeholder["environment"] = "production"
+    bad_placeholder["auth"]["tenantId"] = "00000000-0000-0000-0000-000000000000"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=bad_placeholder, schema=schema)
+
+    # Per-component NetworkPolicy and CIDR allowlist in api-ingress
+    np_tpl = (CHART_DIR / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
+    assert '"component" "app"' in np_tpl
+    assert '"component" "api"' in np_tpl
+    assert '"component" "sync-worker"' in np_tpl
+    assert '"denyIngress" true' in np_tpl
+    api_ing = (CHART_DIR / "templates" / "api-ingress.yaml").read_text(encoding="utf-8")
+    assert "whitelist-source-range" in api_ing
+
 
 def test_optional_helm_lint_when_helm_installed():
     helm_bin = shutil.which("helm")

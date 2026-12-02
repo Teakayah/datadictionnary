@@ -31,6 +31,7 @@ Three failure modes are guarded against:
 """
 from __future__ import annotations
 from typing import Optional
+import hmac
 import logging
 import functools
 import json
@@ -457,7 +458,9 @@ def render_signin_page(auth_url: Optional[str] = None, mock: bool = False):
 
 def _validate_id_token_claims(claims: dict, expected_nonce: Optional[str]) -> bool:
     """Validate nonce, audience, and issuer claims on an OIDC ID token."""
-    if expected_nonce and claims.get("nonce") != expected_nonce:
+    if expected_nonce and not hmac.compare_digest(
+        str(claims.get("nonce") or ""), str(expected_nonce)
+    ):
         logging.error("OAuth nonce mismatch.")
         return False
 
@@ -610,8 +613,12 @@ def check_auth():
         # Always clear the code from the URL first — prevents retry loops.
         st.query_params.clear()
 
-        if not state or not expected_state or state != expected_state:
-            logging.error("OAuth state mismatch (got %s, expected %s).", state, expected_state)
+        if (
+            not state
+            or not expected_state
+            or not hmac.compare_digest(str(state), str(expected_state))
+        ):
+            logging.error("OAuth state mismatch.")
             for key in ("oauth_state", "oauth_nonce"):
                 st.session_state.pop(key, None)
             st.error(t("auth.signin_failed_security"))

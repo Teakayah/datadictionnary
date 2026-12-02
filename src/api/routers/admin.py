@@ -490,25 +490,62 @@ async def retry_sync_job(
     guard = _get_idempotency_guard()
 
     def _do_retry() -> tuple[int, dict[str, Any]]:
-        writer = _get_user_data_writer()
-        if writer is not None:
-            with writer.cursor() as cur:
-                cur.execute(
-                    "SELECT sync_id FROM user_data.pending_sync WHERE sync_id = %(id)s",
-                    {"id": job_id},
+        from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+        if write_behind_active():
+            rt = get_write_behind_runtime()
+            if rt is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Write-behind Redis store is unavailable.",
                 )
-                found = cur.fetchall()
-                if not found:
+            dlq_stream = "stream:pending_sync:dlq"
+            dlq_entries = rt.redis.xrange(dlq_stream, count=500)
+            matched = next(
+                (
+                    (dlq_id, fields)
+                    for dlq_id, fields in dlq_entries
+                    if dlq_id == job_id or fields.get("source_stream_id") == job_id
+                ),
+                None,
+            )
+            if matched is not None:
+                dlq_id, fields = matched
+                replay_fields = {
+                    k: v
+                    for k, v in fields.items()
+                    if k not in ("source_stream_id", "error", "failed_at")
+                }
+                replay_fields["attempts"] = "0"
+                rt.redis.xadd(rt.outbox.stream_name, replay_fields)
+                rt.redis.xdel(dlq_stream, dlq_id)
+            else:
+                pending_entries = rt.redis.xrange(rt.outbox.stream_name, count=500)
+                if not any(sid == job_id for sid, _ in pending_entries):
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail=f"Sync job '{job_id}' not found.",
                     )
-                cur.execute_write(
-                    "UPDATE user_data.pending_sync "
-                    "SET status = 'pending', attempts = 0, last_error = NULL "
-                    "WHERE sync_id = %(id)s",
-                    {"id": job_id},
-                )
+        else:
+            writer = _get_user_data_writer()
+            if writer is not None:
+                with writer.cursor() as cur:
+                    cur.execute(
+                        "SELECT sync_id FROM user_data.pending_sync WHERE sync_id = %(id)s",
+                        {"id": job_id},
+                    )
+                    found = cur.fetchall()
+                    if not found:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Sync job '{job_id}' not found.",
+                        )
+                    cur.execute_write(
+                        "UPDATE user_data.pending_sync "
+                        "SET status = 'pending', attempts = 0, last_error = NULL "
+                        "WHERE sync_id = %(id)s",
+                        {"id": job_id},
+                    )
 
         _record_admin_audit(
             correlation_id=cid,

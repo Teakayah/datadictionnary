@@ -294,7 +294,9 @@
         "properties": {
           "auth": {
             "properties": {
-              "enableMockAuth": { "const": false }
+              "enableMockAuth": { "const": false },
+              "tenantId": { "not": { "pattern": "^0+(-0+)*$" } },
+              "clientId": { "not": { "pattern": "^0+(-0+)*$" } }
             }
           },
           "redis": {

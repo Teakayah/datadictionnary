@@ -11,6 +11,9 @@ metadata:
     {{- if and .Values.ingress.tls.enabled .Values.ingress.tls.clusterIssuer }}
     cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
     {{- end }}
+    {{- if .Values.ingress.privateCidrs }}
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ join "," .Values.ingress.privateCidrs | quote }}
+    {{- end }}
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

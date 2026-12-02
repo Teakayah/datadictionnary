@@ -1,1 +1,17 @@
-{{- include "platform-app.networkpolicy" . }}
+{{- if .Values.networkPolicy.enabled }}
+{{- $appCtx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "app" -}}
+{{- include "platform-app.networkpolicy" $appCtx }}
+{{- if .Values.api.enabled }}
+---
+{{- $apiVals := deepCopy .Values -}}
+{{- $apiPort := int (default 8080 .Values.api.port) -}}
+{{- $_ := set $apiVals "service" (dict "enabled" true "type" "ClusterIP" "port" $apiPort "targetPort" $apiPort) -}}
+{{- $apiCtx := dict "Chart" .Chart "Release" .Release "Values" $apiVals "Capabilities" .Capabilities "Template" .Template "component" "api" -}}
+{{- include "platform-app.networkpolicy" $apiCtx }}
+{{- end }}
+{{- if .Values.syncWorker.enabled }}
+---
+{{- $workerCtx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "sync-worker" "denyIngress" true -}}
+{{- include "platform-app.networkpolicy" $workerCtx }}
+{{- end }}
+{{- end }}

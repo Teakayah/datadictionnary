@@ -449,3 +449,127 @@ def test_get_write_behind_runtime_lazy_init_and_uc_propagation(tmp_path, monkeyp
     assert mock_push.call_count == 4
     assert sink.fetch_table_rows("table_metadata_overrides") == []
     reset_write_behind_runtime()
+
+
+def test_admin_router_write_behind_status_audit_trigger_and_dlq_retry(wb_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import src.api.routers.admin as admin_router
+    from src.api.main import app
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
+    admin_router._ADMIN_AUDIT_EVENTS.clear()
+    admin_router._IDEMPOTENCY_GUARD = None
+
+    wb_env["replica1"].upsert(
+        "site_settings",
+        {
+            "key": "worker_heartbeat",
+            "value": "2026-12-02T00:00:00+00:00",
+            "updated_at": "2026-12-02T00:00:00+00:00",
+            "updated_by": "sync-daemon",
+        },
+    )
+    wb_env["replica1"].upsert(
+        "audit_log",
+        {
+            "event_id": "wb-audit-1",
+            "event_type": "table_description_change",
+            "object_type": "TABLE",
+            "object_name": "cat.sch.t1",
+            "actor_email": "steward@example.com",
+            "old_value": "a",
+            "new_value": "b",
+            "created_at": "2026-12-02T00:00:00+00:00",
+        },
+    )
+    dlq_id = wb_env["redis"].xadd(
+        "stream:pending_sync:dlq",
+        {
+            "op": "upsert",
+            "table": "table_metadata_overrides",
+            "pk_field": "table_full_name",
+            "pk_value": "cat.sch.t1",
+            "payload_json": '{"table_full_name":"cat.sch.t1"}',
+            "source_stream_id": "99-0",
+            "attempts": "3",
+            "error": "RuntimeError",
+        },
+    )
+
+    client = TestClient(app)
+    read_headers = {"Authorization": "Bearer mock-ops-viewer"}
+    st_resp = client.get("/api/v1/admin/status", headers=read_headers)
+    assert st_resp.status_code == 200
+    st_body = st_resp.json()
+    assert st_body["last_successful_sync_at"] == "2026-12-02T00:00:00+00:00"
+    assert st_body["metrics"]["failed_sync"] == 1
+    assert st_body["status"] == "degraded"
+
+    op_headers = {
+        "Authorization": "Bearer mock-service-operator",
+        "X-Target-Environment": "development",
+    }
+    trig = client.post(
+        "/api/v1/admin/sync/trigger",
+        headers={**op_headers, "Idempotency-Key": "wb-trig-1"},
+        json={"scope": "incremental"},
+    )
+    assert trig.status_code == 202
+    assert trig.json()["status"] == "accepted"
+
+    retry_ok = client.post(f"/api/v1/admin/sync/retry/{dlq_id}", headers=op_headers)
+    assert retry_ok.status_code == 200
+    assert retry_ok.json()["status"] == "retried"
+    assert wb_env["redis"].xlen("stream:pending_sync:dlq") == 0
+
+    retry_missing = client.post("/api/v1/admin/sync/retry/missing-id", headers=op_headers)
+    assert retry_missing.status_code == 404
+
+    audit_resp = client.get("/api/v1/admin/audit", headers=read_headers)
+    assert audit_resp.status_code == 200
+    ids = {e["event_id"] for e in audit_resp.json()}
+    assert "wb-audit-1" in ids
+
+
+def test_platform_auth_and_browser_auth_router_and_hmac_claims(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from fastapi.responses import RedirectResponse
+    from fastapi.testclient import TestClient
+
+    import src.auth as auth_mod
+    import src.platform_auth as pa_mod
+    from src.api.main import app
+
+    assert auth_mod._validate_id_token_claims({"nonce": "wrong"}, "expected") is False
+
+    monkeypatch.setenv("PLATFORM_AUTH_ENABLED", "true")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "false")
+    monkeypatch.setattr(pa_mod, "TENANT_ID", "t-1")
+    monkeypatch.setattr(pa_mod, "CLIENT_ID", "c-1")
+    monkeypatch.setattr(pa_mod, "CLIENT_SECRET", "s-1")
+    monkeypatch.setattr(pa_mod, "REDIRECT_URI", "http://localhost:8501/")
+
+    fake_ba = MagicMock()
+    fake_ba.session_cookie = "dd-session"
+    fake_ba.manager.get_session.return_value = None
+    fake_ba.login.return_value = RedirectResponse("https://login.example.com/auth", status_code=302)
+    fake_ba.callback.return_value = RedirectResponse("/?table=cat.sch.t1", status_code=303)
+
+    with patch("platform_core.browser_auth.configure_browser_auth", return_value=fake_ba) as mock_cfg:
+        ba = pa_mod.browser_auth()
+        assert ba is fake_ba
+        mock_cfg.assert_called_once()
+
+    client = TestClient(app)
+    with patch("src.api.routers.browser_auth.browser_auth", return_value=fake_ba):
+        r_login = client.get("/api/v1/auth/login?table=cat.sch.t1", follow_redirects=False)
+        assert r_login.status_code == 302
+        fake_ba.login.assert_called_once_with("/?table=cat.sch.t1")
+
+        r_cb = client.get("/api/v1/auth/callback?code=c&state=s", follow_redirects=False)
+        assert r_cb.status_code == 303
+        fake_ba.callback.assert_called_once()
