@@ -24,6 +24,11 @@ from src.auth import is_admin
 from src.config import is_demo_mode
 from src.db.duckdb_adapter import _db_write_lock
 from src.db.queries import _get_write_connection, get_db_connection
+from src.db.write_behind import (
+    get_write_behind_runtime,
+    normalize_timestamp_value,
+    write_behind_active,
+)
 
 _EXPIRY_DAYS: dict[str, Optional[int]] = {
     "2_days":  2,
@@ -42,6 +47,15 @@ _POST_COLUMNS = (
 )
 
 
+def _parse_dt(val) -> Optional[datetime]:
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val if val.tzinfo is not None else val.replace(tzinfo=UTC)
+    dt = datetime.fromisoformat(str(val))
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
 def get_active_posts() -> list[dict]:
     """Return all non-expired CMS posts, newest first."""
     if is_demo_mode():
@@ -50,6 +64,20 @@ def get_active_posts() -> list[dict]:
             p for p in st.session_state.get(_DEMO_KEY, [])
             if p.get("expires_at") is None or p["expires_at"] > now
         ]
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                now = datetime.now(UTC)
+                posts = [
+                    p for p in rt.read_merged("cms_posts")
+                    if _parse_dt(p.get("expires_at")) is None or _parse_dt(p.get("expires_at")) > now
+                ]
+                posts.sort(key=lambda p: str(p.get("created_at") or ""), reverse=True)
+                return posts
+        except Exception as exc:
+            logging.warning("Could not load write-behind CMS posts: %s", exc)
+        return []
     try:
         conn = get_db_connection()
         with conn.cursor() as cur:
@@ -72,6 +100,16 @@ def get_all_posts() -> list[dict]:
     """Return all CMS posts (including expired), newest first — for admin view."""
     if is_demo_mode():
         return list(st.session_state.get(_DEMO_KEY, []))
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                posts = rt.read_merged("cms_posts")
+                posts.sort(key=lambda p: str(p.get("created_at") or ""), reverse=True)
+                return posts
+        except Exception as exc:
+            logging.warning("Could not load write-behind CMS posts (admin): %s", exc)
+        return []
     try:
         conn = get_db_connection()
         with conn.cursor() as cur:
@@ -126,6 +164,19 @@ def create_post(params: PostParams) -> None:
         if is_demo_mode():
             st.session_state.setdefault(_DEMO_KEY, []).insert(0, post)
             return
+        if write_behind_active():
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rt.upsert(
+                    "cms_posts",
+                    {
+                        **post,
+                        "created_at": normalize_timestamp_value(post["created_at"]),
+                        "expires_at": normalize_timestamp_value(post["expires_at"]),
+                    },
+                    actor=params.author_email,
+                )
+            return
         conn = _get_write_connection()
         with _db_write_lock:
             conn.execute(
@@ -154,6 +205,11 @@ def delete_post(post_id: str) -> None:
             st.session_state[_DEMO_KEY] = [
                 p for p in posts if p["post_id"] != post_id
             ]
+            return
+        if write_behind_active():
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rt.delete("cms_posts", post_id)
             return
         conn = _get_write_connection()
         with _db_write_lock:

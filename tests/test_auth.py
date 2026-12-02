@@ -766,7 +766,8 @@ class TestDemoPersonasAlignment:
 
 class TestSessionMsalIsolationAndDeepLinks:
     def test_get_msal_app_uses_per_session_token_cache(self, monkeypatch):
-        from src.auth import get_msal_app, _persist_session_token_cache
+        from src.auth import get_msal_app, get_session_manager, _persist_session_token_cache
+        import platform_core.auth as pc_auth
 
         fake_caches = []
 
@@ -782,21 +783,44 @@ class TestSessionMsalIsolationAndDeepLinks:
             def serialize(self):
                 return self.data or '{"AccessToken": {"user": "1"}}'
 
+        monkeypatch.setattr(pc_auth.msal, "SerializableTokenCache", _FakeCache)
         monkeypatch.setattr("src.auth.msal.SerializableTokenCache", _FakeCache)
         monkeypatch.setattr("src.auth.msal.ConfidentialClientApplication", lambda *a, **kw: MagicMock(token_cache=kw["token_cache"]))
 
-        s1 = MockSessionState({"_msal_token_cache": '{"user": "A"}'})
+        mgr = get_session_manager()
+        c1 = _FakeCache()
+        c1.data = '{"user": "A"}'
+        sid1 = mgr.create_session(user_info={"oid": "oid-a"}, token_cache=c1)
+
+        s1 = MockSessionState({"_dd_msal_session_id": sid1, "user_oid": "oid-a"})
         monkeypatch.setattr("src.auth.st.session_state", s1)
         app1 = get_msal_app()
         assert app1.token_cache.data == '{"user": "A"}'
 
-        s2 = MockSessionState({})
+        s2 = MockSessionState({"user_oid": "oid-b"})
         monkeypatch.setattr("src.auth.st.session_state", s2)
         app2 = get_msal_app()
         assert app2.token_cache.data == ""
         _persist_session_token_cache(app2)
-        assert s2["_msal_token_cache"] == '{"AccessToken": {"user": "1"}}'
-        assert s1["_msal_token_cache"] == '{"user": "A"}'
+        assert "_msal_token_cache" not in s2
+        sid2 = s2["_dd_msal_session_id"]
+        assert sid2 != sid1
+        assert mgr._get_session_record(sid2)["msal_cache"] == '{"AccessToken": {"user": "1"}}'
+        assert mgr._get_session_record(sid1)["msal_cache"] == '{"user": "A"}'
+        app2_reloaded = get_msal_app()
+        assert app2_reloaded.token_cache.data == '{"AccessToken": {"user": "1"}}'
+
+    def test_capture_deep_link_params_sanitizes_malicious_inputs(self, monkeypatch):
+        from platform_core.auth import sanitize_return_to
+        from src.auth import _capture_deep_link_params
+
+        session = MockSessionState({})
+        monkeypatch.setattr("src.auth.st.session_state", session)
+        _capture_deep_link_params({"tab": "catalog", "table": "cat.sch.tbl\r\nEvil: 1"})
+        assert session["_post_login_query_params"] == {"tab": "catalog"}
+        assert session["_post_login_return_to"] == "/?tab=catalog"
+        assert sanitize_return_to("//evil.com") == "/"
+        assert sanitize_return_to("https://evil.com") == "/"
 
     def test_sign_out_clears_msal_cache_and_identity(self, monkeypatch):
         from src.auth import sign_out

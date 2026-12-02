@@ -164,7 +164,7 @@ Key test files:
 
 ## Deployment (Azure DevOps → AKS)
 
-GitHub Actions validation is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml); [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) handles image publishing, Helm chart deployment, and tagged releases. Azure DevOps runs the matching 3-stage pipeline through [`azure-pipelines.yml`](azure-pipelines.yml):
+GitHub Actions validation is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml); [`.github/workflows/cd.yml`](.github/workflows/cd.yml) handles image publishing, Helm chart deployment, and tagged releases via `data-platform-common` reusable workflows. Azure DevOps runs the matching 3-stage pipeline through [`azure-pipelines.yml`](azure-pipelines.yml):
 
 1. **Test** — `pytest` with JUnit output + Helm chart lint/template validation (`charts/data-dictionary/`)
 2. **Build** — multi-stage Docker build and registry push (skipped safely if registry secrets are unset)
@@ -172,40 +172,34 @@ GitHub Actions validation is defined in [`.github/workflows/ci.yml`](.github/wor
 
 ### First-time cluster setup
 
-#### Option A — Helm chart (recommended)
+#### Helm chart (`charts/data-dictionary/`, wrapping `platform-app`)
 
-The chart under [`charts/data-dictionary/`](charts/data-dictionary/) packages all workloads and validates inputs via [`values.schema.json`](charts/data-dictionary/values.schema.json):
+The chart under [`charts/data-dictionary/`](charts/data-dictionary/) wraps `data-platform-common/charts/platform-app`, packages all workloads, and validates security invariants via [`values.schema.json`](charts/data-dictionary/values.schema.json):
 
 ```bash
-# Offline showcase (mock auth + demo data, no external dependencies)
+# Build local platform-app chart dependency
+helm dependency build charts/data-dictionary
+
+# Offline showcase (mock auth + demo data)
 helm upgrade --install dd-showcase charts/data-dictionary \
   --namespace data-dictionary --create-namespace \
   -f charts/data-dictionary/values-showcase.yaml
 
-# Production (uses externally managed Secret `dd-secrets` and RWX storage)
+# Production (uses externally managed Secret `dd-secrets`, TLS Redis, and RO DuckDB snapshots PVC)
 helm upgrade --install data-dictionary charts/data-dictionary \
   --namespace data-dictionary --create-namespace \
   -f charts/data-dictionary/values-prod.yaml \
-  --set image.tag=<release-tag>
-```
-
-#### Option B — Raw Kubernetes manifests
-
-```bash
-kubectl apply -f k8s/namespace.yaml
-kubectl apply -f k8s/secret.yaml        # fill placeholders first
-kubectl apply -f k8s/configmap.yaml
-kubectl apply -f k8s/                   # apply everything else
+  --set image.digest=sha256:<release-digest>
 ```
 
 ### Workloads and autoscaling
 
 | Deployment | Min pods | Max pods | Scale trigger |
 |---|---|---|---|
-| `dd-app` (Streamlit) | 1 | 1 (singleton until `user_data` moves off DuckDB; see [`TODO.md`](TODO.md)) | — |
-| `dd-api` (FastAPI) | 2 | 8 | CPU > 65% or memory > 80% |
+| `dd-app` (Streamlit) | 2 | 6 | CPU > 75% (cookie sticky sessions + Redis overlay + RO DuckDB snapshots) |
+| `dd-api` (FastAPI) | 2 | 8 | CPU > 65% |
 | `dd-sync-worker` | 1 | 1 (singleton) | — |
-| `dd-redis` | 1 | 1 (cache, not HA) | — |
+| `dd-redis` | 1 | 1 (TLS + `--requirepass` + AOF) | — |
 
 ### Network policy summary
 
@@ -253,9 +247,9 @@ src/
   db/                    DuckDB query layer (Streamlit)
   ui/                    Streamlit UI components
   sync/                  Sidecar daemon + push queue
-charts/data-dictionary/  Helm v3 chart (values.yaml, presets, schema)
-k8s/                     Raw Kubernetes reference manifests
-tests/                   ~800 unit + integration tests
+charts/data-dictionary/  Helm v3 wrapper chart over platform-app (Chart.yaml, values*.yaml, values.schema.json)
+requirements-extras.txt  Optional load/synthetic-data/report tools (locust, faker, python-pptx)
+tests/                   ~1,380+ unit + integration tests
 docs/
   adr/                   Architecture decision records (001–007)
   api/                   API reference

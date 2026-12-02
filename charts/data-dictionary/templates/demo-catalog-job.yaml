@@ -1,32 +1,35 @@
 {{- if .Values.demoCatalog.enabled }}
-{{- if or (ne .Values.config.environment "development") (not .Values.storage.enabled) (not .Values.config.duckdbPath) .Values.config.features.demoData }}
-{{- fail "demoCatalog requires development mode, shared storage, a DuckDB path, and DEMO_DATA=false" }}
+{{- if or (ne .Values.environment "development") (not .Values.persistence.enabled) }}
+{{- fail "demoCatalog requires environment=development and persistence.enabled=true" }}
 {{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "data-dictionary.fullname" . }}-demo-catalog-{{ .Release.Revision }}
+  name: {{ include "platform-app.fullname" . }}-demo-catalog-{{ .Release.Revision }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "data-dictionary.labels" . | nindent 4 }}
+    {{- include "platform-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: demo-catalog
 spec:
   activeDeadlineSeconds: 540
   backoffLimit: 2
   ttlSecondsAfterFinished: 600
   template:
     spec:
+      serviceAccountName: {{ include "platform-app.serviceAccountName" . }}
       restartPolicy: Never
       automountServiceAccountToken: false
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      {{- with .Values.image.pullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        runAsNonRoot: {{ .Values.securityContext.runAsNonRoot | default true }}
+        runAsUser: {{ .Values.securityContext.runAsUser | default 1000 }}
+        runAsGroup: {{ .Values.securityContext.runAsGroup | default 1000 }}
+        fsGroup: {{ .Values.securityContext.fsGroup | default 1000 }}
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: seed
-          image: {{ include "data-dictionary.image" . }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ include "platform-app.image" .Values.image }}
+          imagePullPolicy: {{ default "IfNotPresent" .Values.image.pullPolicy }}
           command:
             - /bin/sh
             - -ec
@@ -34,22 +37,28 @@ spec:
               if [ ! -s "$DUCKDB_PATH" ]; then
                 python -u scripts/generate_test_data.py --seed 42 --tables 600 --preview-rows 25 --out "$DUCKDB_PATH"
               fi
-          envFrom:
-            - configMapRef:
-                name: {{ include "data-dictionary.configMapName" . }}
+          env:
+            - name: ENVIRONMENT
+              value: {{ .Values.environment | quote }}
+            {{- range $k, $v := .Values.config }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
           securityContext:
-            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
-          resources:
-            {{- toYaml .Values.app.resources | nindent 12 }}
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: {{ .Values.securityContext.readOnlyRootFilesystem | default true }}
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
-            - name: data
-              mountPath: {{ .Values.storage.mountPath }}
-            - name: tmp
+            - name: data-volume
+              mountPath: {{ default "/var/data/snapshots" .Values.persistence.mountPath }}
+            - name: tmp-dir
               mountPath: /tmp
       volumes:
-        - name: data
+        - name: data-volume
           persistentVolumeClaim:
-            claimName: {{ include "data-dictionary.pvcName" . }}
-        - name: tmp
+            claimName: {{ include "platform-app.fullname" . }}
+        - name: tmp-dir
           emptyDir: {}
 {{- end }}

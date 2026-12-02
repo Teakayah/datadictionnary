@@ -2,58 +2,80 @@
 # Deploy with:
 #   helm upgrade --install dd-showcase charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml
 
+environment: development
+
+auth:
+  enableMockAuth: true
+  tenantId: demo-tenant
+  clientId: demo-client
+  apiAudience: api://data-dictionary
+
+replicas: 1
+
 app:
   replicas: 1
+  hpa:
+    enabled: false
 
 api:
   enabled: true
   replicas: 1
   hpa:
     enabled: false
-  pdb:
-    enabled: false
 
-# Demo mode does not connect to Databricks or write to DuckDB on disk.
+hpa:
+  enabled: false
+
+pdb:
+  enabled: false
+
 syncWorker:
   enabled: false
+  replicas: 1
 
 cronJob:
   enabled: false
 
-storage:
+demoCatalog:
   enabled: false
+
+persistence:
+  enabled: false
+  mountPath: /var/data/snapshots
 
 redis:
   enabled: true
-  persistence:
+  urlSecret:
+    name: dd-demo-secrets
+    key: REDIS_URL
+  tls:
     enabled: false
-
-config:
-  environment: development
-  logLevel: INFO
-  redirectUri: http://localhost:8501/
-  duckdbPath: ""
-  allowedOrigins: "*"
-  features:
-    enableMockAuth: true
-    demoData: true
-    enablePipelines: false
-    enableSemanticSearch: false
-
-secrets:
-  create: true
-  data:
-    TENANT_ID: demo-tenant
-    CLIENT_ID: demo-client
-    CLIENT_SECRET: demo-secret
-    ADMIN_GROUPS: mock_admin_group
-    EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
+  auth:
+    enabled: true
+    existingSecret: dd-demo-secrets
+    existingSecretKey: REDIS_PASSWORD
+  persistence:
+    appendonly: true
+    size: 1Gi
 
 ingress:
   enabled: false
+  stickySession:
+    enabled: true
+    cookieName: DD_AFFINITY
 
-networkPolicies:
+networkPolicy:
   enabled: false
 
-resourceQuota:
-  enabled: false
+config:
+  LOG_LEVEL: INFO
+  AIRGAPPED_MODE: "true"
+  DEMO_DATA: "true"
+  DUCKDB_PATH: ""
+  DUCKDB_READ_ONLY: "true"
+  REDIRECT_URI: http://localhost:8501/
+  ALLOWED_ORIGINS: "*"
+  ADMIN_GROUPS: mock_admin_group
+  EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
+
+secrets: {}

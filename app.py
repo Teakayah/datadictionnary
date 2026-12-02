@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import streamlit as st
-from streamlit_js_eval import streamlit_js_eval
 import os
 from urllib.parse import urlencode
-from dotenv import load_dotenv
-load_dotenv()  # must run before any src.* import so os.getenv() reads .env values
 
 from src.auth import apply_demo_persona, check_auth, is_admin, is_pipeline_user, render_signin_page, sign_out  # noqa: E402
 from src.demo.handoff import SESSION_COOKIE, redeem_demo_handoff, resolve_demo_session  # noqa: E402
@@ -73,9 +70,8 @@ from src.pages.catalog import render_catalog_browser  # noqa: E402
 from src.pages.glossary import render_glossary  # noqa: E402
 from src.pages.search import render_search_page  # noqa: E402
 
-# The sync worker runs as a sidecar process (k8s/deployment-sync-worker.yaml,
-# `python -m src.sync.daemon`). The Streamlit app only enqueues into
-# user_data.pending_sync; draining + DR resync are no longer in-process.
+# The sync worker runs as a dedicated sidecar/worker process (`python -m src.sync.daemon`).
+# The Streamlit app only enqueues writes; draining + RO snapshot rebuilds run out-of-process.
 
 if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
     _handoff_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip()
@@ -152,12 +148,7 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
 else:
     check_auth()
 
-# The viewport component triggers a rerun when it responds. Mount it after
-# the sign-in code has been redeemed, the session set, and the URL cleaned.
-if "viewport_height" not in st.session_state:
-    _vh = streamlit_js_eval(js_expressions="window.innerHeight", key="_dd_vh")
-    if _vh:
-        st.session_state["viewport_height"] = int(_vh)
+st.session_state.setdefault("viewport_height", 800)
 
 # ── Authenticated: header with user ───────────────────────────────────────────
 current_tab = st.query_params.get("tab", "search")

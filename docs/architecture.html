@@ -280,11 +280,12 @@ msg   = t("search.results_count", count=n) # "{count} results" → "42 results"<
 <h2>Deployment topology</h2>
 <p>In Kubernetes the solution runs as:</p>
 <ul>
-  <li>A <code>Deployment</code> (<code>dd-app</code>) for the Streamlit UI, scaled by HPA (replicas managed by <code>k8s/hpa.yaml</code>). Probes target <code>/_stcore/health</code> on port 8501. A <code>PodDisruptionBudget</code> keeps <code>minAvailable: 1</code> during node drains. Runs with <code>readOnlyRootFilesystem: true</code>; a <code>/tmp</code> emptyDir provides writable scratch space for Streamlit temp files.</li>
+  <li>A <code>Deployment</code> (<code>dd-app</code>) for the Streamlit UI, scaled by HPA (configured in <code>charts/data-dictionary/values.yaml</code> with cookie sticky sessions via <code>platform-app</code>). Probes target <code>/_stcore/health</code> on port 8501. A <code>PodDisruptionBudget</code> keeps <code>minAvailable: 1</code> during node drains. Runs with <code>readOnlyRootFilesystem: true</code>; a <code>/tmp</code> emptyDir provides writable scratch space for Streamlit temp files.</li>
+  <li>A <code>Deployment</code> (<code>dd-api</code>) for the stateless FastAPI/MCP server, scaled by HPA with read-only DuckDB snapshots and Redis cache/overlay.</li>
   <li>A <code>Deployment</code> (<code>dd-sync-worker</code>) for the sidecar drain process, <code>replicas: 1</code> with <code>strategy: Recreate</code> (single writer, no overlap). Liveness/readiness target <code>/healthz</code> on port 8765. Also runs with <code>readOnlyRootFilesystem: true</code> and <code>/tmp</code> emptyDir.</li>
   <li>A <code>CronJob</code> (<code>dd-sync</code>) that runs <code>scripts/sync_metadata.py</code> nightly at 03:00 UTC (catalog rebuild — separate from the in-cluster daemon).</li>
-  <li>A <code>PersistentVolumeClaim</code> (<code>dd-data</code>) mounted at <code>/data</code> in <code>dd-app</code>, <code>dd-sync-worker</code>, and the CronJob — all three share the DuckDB cache files.</li>
-  <li>A <code>NetworkPolicy</code> restricting ingress to the ingress controller namespace and egress to HTTPS only.</li>
+  <li>A <code>PersistentVolumeClaim</code> mounted at <code>/var/data/snapshots</code> for read-only DuckDB catalog snapshots.</li>
+  <li>A <code>NetworkPolicy</code> restricting ingress to the ingress controller namespace and egress to HTTPS (443) and Redis (6379) only.</li>
 </ul>
 See <a href="DEPLOYMENT.html"><code>DEPLOYMENT.md</code></a> for the full operations runbook, <a href="runbook-sync-worker.html"><code>docs/runbooks/sync-worker.md</code></a> for the daemon's operational behaviour, and <a href="runbook-secret-rotation.html"><code>docs/runbooks/secret-rotation.md</code></a> for credential rotation procedures.
 </section>

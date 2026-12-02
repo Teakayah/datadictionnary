@@ -24,17 +24,18 @@ Coverage:
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
-from jose import jwt
 
-from src.api.auth import _validate_auth_config
+from src.api.auth import AuthenticatedUser, _validate_auth_config, reset_jwks_cache
 from src.api.deps import get_current_user
 from src.api.main import app
-from src.api.auth import AuthenticatedUser
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -93,26 +94,44 @@ class TestAuthEnforcement:
 
 # ── JWT algorithm attacks ──────────────────────────────────────────────────────
 
-class TestJWTAlgorithmAttacks:
-    """Ensure tokens signed with HS256 or 'none' are rejected."""
+def _mock_jwks_client(jwks: dict):
+    async def _fake_get(url, **kw):
+        resp = MagicMock()
+        resp.json.return_value = jwks
+        resp.raise_for_status = MagicMock()
+        return resp
 
-    def _make_token(self, algorithm: str, key, claims: dict | None = None) -> str:
+    mock_client = MagicMock()
+    mock_client.get = AsyncMock(side_effect=_fake_get)
+    mock_client.aclose = AsyncMock()
+    return mock_client
+
+
+class TestJWTAlgorithmAttacks:
+    """Ensure tokens signed with HS256 or wrong RSA keys are rejected."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_cache(self):
+        reset_jwks_cache()
+        yield
+        reset_jwks_cache()
+
+    def _make_token(self, algorithm: str, key, claims: dict | None = None, kid: str = "test-kid") -> str:
         payload = claims or {
             "oid": "x",
+            "tid": "test-tenant-id",
             "preferred_username": "attacker@evil.com",
             "name": "Attacker",
-            "aud": "legit-client-id",
-            "iss": "https://login.microsoftonline.com/tenant-id/v2.0",
+            "aud": "test-client-id",
+            "iss": "https://login.microsoftonline.com/test-tenant-id/v2.0",
             "exp": int(time.time()) + 3600,
             "iat": int(time.time()),
         }
-        return jwt.encode(payload, key, algorithm=algorithm)
+        return jwt.encode(payload, key, algorithm=algorithm, headers={"kid": kid})
 
     def test_hs256_token_rejected(self, client_no_auth):
-        import src.api.auth as auth_mod
-        token = self._make_token("HS256", "secret-key")
-        # Provide a fake JWKS so we don't hit the real Entra ID endpoint.
-        with patch.object(auth_mod, "_get_jwks", AsyncMock(return_value={"keys": []})):
+        token = self._make_token("HS256", "secret-key-at-least-32-bytes-long!")
+        with patch("platform_core.auth.create_async_client", return_value=_mock_jwks_client({"keys": []})):
             resp = client_no_auth.get(
                 "/api/v1/tables",
                 headers={"Authorization": f"Bearer {token}"},
@@ -127,9 +146,26 @@ class TestJWTAlgorithmAttacks:
         wrong_key = rsa.generate_private_key(
             public_exponent=65537, key_size=2048, backend=default_backend()
         )
+        other_pub = rsa.generate_private_key(
+            public_exponent=65537, key_size=2048, backend=default_backend()
+        ).public_key().public_numbers()
+
+        def _b64(n):
+            return base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+
+        jwks = {
+            "keys": [{
+                "kty": "RSA",
+                "use": "sig",
+                "alg": "RS256",
+                "kid": "test-kid",
+                "n": _b64(other_pub.n),
+                "e": _b64(other_pub.e),
+            }]
+        }
         token = self._make_token("RS256", wrong_key)
 
-        with patch("src.api.auth._get_jwks", AsyncMock(return_value={"keys": []})):
+        with patch("platform_core.auth.create_async_client", return_value=_mock_jwks_client(jwks)):
             resp = client_no_auth.get(
                 "/api/v1/tables",
                 headers={"Authorization": f"Bearer {token}"},
@@ -144,8 +180,15 @@ class TestJWTClaimsValidation:
 
     @pytest.fixture(autouse=True)
     def _patch_env(self, monkeypatch):
+        reset_jwks_cache()
+        monkeypatch.setenv("ENABLE_MOCK_AUTH", "false")
+        monkeypatch.setenv("ENVIRONMENT", "production")
         monkeypatch.setenv("CLIENT_ID", "my-client-id")
         monkeypatch.setenv("TENANT_ID", "my-tenant-id")
+        monkeypatch.setattr("src.api.auth.CLIENT_ID", "my-client-id")
+        monkeypatch.setattr("src.api.auth.TENANT_ID", "my-tenant-id")
+        yield
+        reset_jwks_cache()
 
     async def _call_validate(self, token: str):
         from src.api.auth import validate_token
@@ -154,6 +197,8 @@ class TestJWTClaimsValidation:
     def _valid_claims(self):
         return {
             "oid": "u1",
+            "sub": "u1",
+            "tid": "my-tenant-id",
             "preferred_username": "u@example.com",
             "name": "User",
             "aud": "my-client-id",
@@ -163,7 +208,6 @@ class TestJWTClaimsValidation:
         }
 
     def test_wrong_audience_rejected(self):
-        import asyncio
         from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.backends import default_backend
 
@@ -171,7 +215,6 @@ class TestJWTClaimsValidation:
         public_numbers = key.public_key().public_numbers()
 
         def _int_to_base64(n):
-            import base64
             length = (n.bit_length() + 7) // 8
             return base64.urlsafe_b64encode(n.to_bytes(length, "big")).rstrip(b"=").decode()
 
@@ -192,17 +235,15 @@ class TestJWTClaimsValidation:
 
         async def _run():
             from src.api.auth import validate_token
-            with patch("src.api.auth._get_jwks", AsyncMock(return_value=jwks)):
+            with patch("platform_core.auth.create_async_client", return_value=_mock_jwks_client(jwks)):
                 return await validate_token(token)
 
         with pytest.raises(ValueError, match="Invalid token"):
             asyncio.run(_run())
 
     def test_expired_token_rejected(self):
-        import asyncio
         from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.backends import default_backend
-        import base64
 
         key = rsa.generate_private_key(65537, 2048, default_backend())
         public_numbers = key.public_key().public_numbers()
@@ -224,7 +265,7 @@ class TestJWTClaimsValidation:
 
         async def _run():
             from src.api.auth import validate_token
-            with patch("src.api.auth._get_jwks", AsyncMock(return_value=jwks)):
+            with patch("platform_core.auth.create_async_client", return_value=_mock_jwks_client(jwks)):
                 return await validate_token(token)
 
         with pytest.raises(ValueError, match="Invalid token"):
@@ -262,9 +303,8 @@ class TestSecurityHeaders:
     REQUIRED_HEADERS = {
         "x-content-type-options": "nosniff",
         "x-frame-options": "DENY",
-        "referrer-policy": "strict-origin-when-cross-origin",
-        "x-xss-protection": "0",
         "cache-control": "no-store",
+        "content-security-policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
     }
 
     def test_security_headers_on_200(self, client):
@@ -301,22 +341,20 @@ class TestCORSPolicy:
         resp = client.options(
             "/api/v1/tables",
             headers={
-                "Origin": "https://example.com",
+                "Origin": "http://localhost:8501",
                 "Access-Control-Request-Method": "GET",
             },
         )
-        # FastAPI CORS middleware only adds ACAO on actual matching origins.
         # The critical property: allow-credentials must never be 'true'.
         acao_credentials = resp.headers.get("access-control-allow-credentials", "false")
         assert acao_credentials.lower() != "true"
 
-    def test_wildcard_origin_allowed_by_default(self, client):
+    def test_untrusted_origin_not_reflected(self, client):
         resp = client.get(
             "/health",
-            headers={"Origin": "https://anything.example.com"},
+            headers={"Origin": "https://evil.example.com"},
         )
-        acao = resp.headers.get("access-control-allow-origin", "")
-        assert acao in ("*", "https://anything.example.com", "")
+        assert "access-control-allow-origin" not in resp.headers
 
 
 # ── Input validation ───────────────────────────────────────────────────────────

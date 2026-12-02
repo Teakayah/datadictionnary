@@ -1,0 +1,150 @@
+{{- if .Values.redis.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "data-dictionary.redisFullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "platform-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ default "5Gi" .Values.redis.persistence.size }}
+  {{- if .Values.redis.persistence.storageClassName }}
+  storageClassName: {{ .Values.redis.persistence.storageClassName }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "data-dictionary.redisFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "platform-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "platform-app.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+  ports:
+    - name: redis
+      port: {{ default 6379 .Values.redis.port }}
+      targetPort: redis
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "data-dictionary.redisFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "platform-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "platform-app.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        {{- include "platform-app.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      serviceAccountName: {{ include "platform-app.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: {{ .Values.securityContext.runAsNonRoot | default true }}
+        runAsUser: {{ .Values.securityContext.runAsUser | default 1000 }}
+        runAsGroup: {{ .Values.securityContext.runAsGroup | default 1000 }}
+        fsGroup: {{ .Values.securityContext.fsGroup | default 1000 }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: "{{ default "redis" .Values.redis.image.repository }}:{{ default "7.2.4-alpine" .Values.redis.image.tag }}"
+          imagePullPolicy: {{ default "IfNotPresent" .Values.redis.image.pullPolicy }}
+          args:
+            - redis-server
+            - --appendonly
+            - "yes"
+            - --maxmemory
+            - {{ default "256mb" .Values.redis.maxmemory | quote }}
+            - --maxmemory-policy
+            - allkeys-lru
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
+            - --port
+            - "0"
+            - --tls-port
+            - {{ default 6379 .Values.redis.port | quote }}
+            - --tls-cert-file
+            - {{ printf "/etc/redis/tls/%s" (.Values.redis.tls.certFilename | default "tls.crt") | quote }}
+            - --tls-key-file
+            - {{ printf "/etc/redis/tls/%s" (.Values.redis.tls.keyFilename | default "tls.key") | quote }}
+            - --tls-ca-cert-file
+            - {{ printf "/etc/redis/tls/%s" (.Values.redis.tls.caFilename | default "ca.crt") | quote }}
+            {{- end }}
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.auth.existingSecret }}
+                  key: {{ default "REDIS_PASSWORD" .Values.redis.auth.existingSecretKey }}
+          ports:
+            - name: redis
+              containerPort: {{ default 6379 .Values.redis.port }}
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: {{ .Values.securityContext.readOnlyRootFilesystem | default true }}
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: redis-data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            {{- if and .Values.redis.tls .Values.redis.tls.enabled .Values.redis.tls.existingSecret }}
+            - name: redis-tls
+              mountPath: /etc/redis/tls
+              readOnly: true
+            {{- end }}
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
+              {{- $caFile := .Values.redis.tls.caFilename | default "ca.crt" }}
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --tls --cacert /etc/redis/tls/{{ $caFile }} -p {{ default 6379 .Values.redis.port }} ping | grep PONG"]
+              {{- else }}
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep PONG"]
+              {{- end }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+      volumes:
+        - name: redis-data
+          persistentVolumeClaim:
+            claimName: {{ include "data-dictionary.redisFullname" . }}-data
+        - name: tmp
+          emptyDir: {}
+        {{- if and .Values.redis.tls .Values.redis.tls.enabled .Values.redis.tls.existingSecret }}
+        - name: redis-tls
+          secret:
+            secretName: {{ .Values.redis.tls.existingSecret }}
+        {{- end }}
+{{- end }}

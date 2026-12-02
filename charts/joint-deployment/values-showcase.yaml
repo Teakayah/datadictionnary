@@ -1,54 +1,75 @@
 profile: showcase
 
 data-dictionary:
+  environment: development
+  auth:
+    enableMockAuth: true
+    tenantId: demo-tenant
+    clientId: demo-client
   image:
     repository: joint-demo-dictionary
     tag: local
     pullPolicy: Never
+  replicas: 1
   app:
+    replicas: 1
     baseUrlPath: ""
-    extraEnv:
-      - name: DD_DEMO_HANDOFF_PORTAL_URL
-        value: http://dd-portal-service:8000
-      - name: DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL
-        value: http://localhost:8000
-      - name: DD_DEMO_HANDOFF_SECRET
-        valueFrom:
-          secretKeyRef:
-            name: dd-demo-handoff
-            key: key
+    hpa:
+      enabled: false
   api:
+    enabled: true
     replicas: 1
     workers: 1
     hpa:
       enabled: false
-    pdb:
-      enabled: false
+  hpa:
+    enabled: false
+  pdb:
+    enabled: false
   syncWorker:
     enabled: false
+    replicas: 1
   cronJob:
     enabled: false
   redis:
-    enabled: false
-  storage:
-    accessModes: [ReadWriteOnce]
+    enabled: true
+    urlSecret:
+      name: dd-demo-secrets
+      key: REDIS_URL
+    tls:
+      enabled: false
+    auth:
+      enabled: true
+      existingSecret: dd-demo-secrets
+      existingSecretKey: REDIS_PASSWORD
+    persistence:
+      appendonly: true
+      size: 1Gi
+  persistence:
+    enabled: true
+    accessMode: ReadWriteOnce
+    mountPath: /var/data/snapshots
   demoCatalog:
     enabled: true
+  ingress:
+    enabled: false
+  networkPolicy:
+    enabled: false
   config:
-    environment: development
-    redirectUri: http://localhost:8501/
-    duckdbPath: /data/joint-catalog.duckdb
-    features:
-      enableMockAuth: true
+    LOG_LEVEL: INFO
+    AIRGAPPED_MODE: "true"
+    DEMO_DATA: "false"
+    DUCKDB_PATH: /var/data/snapshots/joint-catalog.duckdb
+    DUCKDB_READ_ONLY: "true"
+    REDIRECT_URI: http://localhost:8501/
+    DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal-service:8000
+    DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL: http://localhost:8000
+    ADMIN_GROUPS: mock_admin_group
+    EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
   secrets:
-    create: true
-    existingSecret: ""
-    data:
-      TENANT_ID: demo-tenant
-      CLIENT_ID: demo-client
-      CLIENT_SECRET: demo-placeholder
-      ADMIN_GROUPS: mock_admin_group
-      EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
+    DD_DEMO_HANDOFF_SECRET:
+      name: dd-demo-handoff
+      key: key
 
 data-portal:
   image:

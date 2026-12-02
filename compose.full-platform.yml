@@ -8,14 +8,19 @@ x-dictionary-common-env: &dictionary-common-env
   TENANT_ID: demo-tenant
   CLIENT_ID: demo-client
 
+x-redis-common-env: &redis-common-env
+  REDIS_URL: redis://:dev-only-redis-password@dd-redis:6379
+  REDIS_PASSWORD: dev-only-redis-password
+
 x-table-data-api-env: &table-data-api-env
   ENVIRONMENT: development
   ENABLE_MOCK_AUTH: "true"
   WAREHOUSE_BACKEND: synthetic
-  STATE_DB_PATH: /app/data/table_data_api.db
+  DUCKDB_SNAPSHOT_PATH: /app/data/snapshots/table_data_api.duckdb
   EXPORT_DIR: /app/data/exports
   EXPORT_ARTIFACT_TTL_SECONDS: "900"
   CURSOR_SIGNING_SECRET: dev-only-cursor-signing-secret-change-in-prod
+  <<: *redis-common-env
 
 services:
   dd-seed:
@@ -23,6 +28,9 @@ services:
     pull_policy: build
     build:
       context: .
+      target: platform-auth
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     command:
       - /bin/sh
       - -ec
@@ -47,8 +55,12 @@ services:
     image: redis:7.2.4-alpine
     command:
       - redis-server
+      - --appendonly
+      - "yes"
       - --requirepass
       - dev-only-redis-password
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "dev-only-redis-password", "ping"]
       interval: 5s
@@ -62,9 +74,9 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      <<: *dictionary-common-env
+      <<: [*dictionary-common-env, *redis-common-env]
+      DUCKDB_READ_ONLY: "true"
       DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
-      REDIS_URL: redis://:dev-only-redis-password@dd-redis:6379
       ADMIN_GROUPS: mock_admin_group,admin_group
     volumes:
       - catalog:/catalog:ro
@@ -80,14 +92,43 @@ services:
       dd-redis:
         condition: service_healthy
 
+  dd-sync-worker:
+    image: joint-demo-dictionary:local
+    pull_policy: never
+    command: ["python", "-m", "src.sync.daemon"]
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      <<: [*dictionary-common-env, *redis-common-env]
+      WRITE_BEHIND_ENABLED: "true"
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
+      SYNC_HEALTHZ_PORT: "8765"
+    volumes:
+      - catalog:/catalog:ro
+      - dictionary-state:/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8765/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 6
+    depends_on:
+      dd-seed:
+        condition: service_completed_successfully
+      dd-redis:
+        condition: service_healthy
+
   dd-portal:
     image: joint-demo-portal:local
     pull_policy: build
     build:
       context: ${PORTAL_SOURCE:-../dataportal}
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      <<: *redis-common-env
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       DEMO_DATA: "true"
@@ -115,6 +156,8 @@ services:
     depends_on:
       dd-seed:
         condition: service_completed_successfully
+      dd-redis:
+        condition: service_healthy
       dd-api:
         condition: service_healthy
 
@@ -124,7 +167,8 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     environment:
-      <<: *dictionary-common-env
+      <<: [*dictionary-common-env, *redis-common-env]
+      DUCKDB_READ_ONLY: "true"
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       PORTAL_BASE_URL: http://dd-portal:8000
       TABLE_DATA_API_URL: http://table-data-api:8000
@@ -148,6 +192,8 @@ services:
     depends_on:
       dd-seed:
         condition: service_completed_successfully
+      dd-redis:
+        condition: service_healthy
       dd-portal:
         condition: service_healthy
 
@@ -165,12 +211,16 @@ services:
       ALLOWED_ORIGINS: http://localhost:8090,http://localhost:8010
     volumes:
       - table-api-data:/app/data
+      - table-api-snapshots:/app/data/snapshots:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
       interval: 5s
       timeout: 3s
       start_period: 10s
       retries: 8
+    depends_on:
+      dd-redis:
+        condition: service_healthy
 
   table-data-worker:
     image: table-data-api:local
@@ -180,12 +230,31 @@ services:
       <<: *table-data-api-env
     volumes:
       - table-api-data:/app/data
+      - table-api-snapshots:/app/data/snapshots:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "from src.store import StateStore; assert StateStore('/app/data/table_data_api.db', seed_defaults=False).ping()"]
+      test: ["CMD", "python", "-c", "from platform_core.redis_client import get_redis_client; assert get_redis_client().ping()"]
       interval: 10s
       timeout: 3s
       start_period: 10s
       retries: 6
+    depends_on:
+      dd-redis:
+        condition: service_healthy
+      table-data-api:
+        condition: service_healthy
+
+  table-data-sync:
+    image: table-data-api:local
+    pull_policy: never
+    command: ["python", "-m", "src.worker", "--sync-forever", "--poll-interval", "2"]
+    environment:
+      <<: *table-data-api-env
+      SEED_DEFAULT_POLICIES: "false"
+    volumes:
+      - table-api-snapshots:/app/data/snapshots
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; from pathlib import Path; from platform_core.redis_client import get_redis_client; assert get_redis_client().ping() and Path(os.environ['DUCKDB_SNAPSHOT_PATH']).is_file()"]
+      start_period: 15s
     depends_on:
       table-data-api:
         condition: service_healthy
@@ -195,20 +264,23 @@ services:
     pull_policy: build
     build:
       context: ${ADMIN_CONSOLE_SOURCE:-../admin-console}
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
-      - "127.0.0.1:8010:8010"
+      - "127.0.0.1:8011:8010"
     environment:
+      <<: *redis-common-env
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       PORT: "8010"
+      SNAPSHOT_DB_PATH: /var/data/snapshots/admin_console_ro.duckdb
       STATE_SIGNING_KEY: dev-only-ephemeral-signing-key-change-in-production
       ALLOWED_ORIGINS: http://localhost:8010,http://127.0.0.1:8010
       ENVIRONMENTS_CONFIG: /etc/admin-console/environments.yaml
-      STATE_DB_PATH: /data/admin_console.sqlite
       DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
       DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
     volumes:
-      - admin-console-data:/data
+      - admin-console-snapshots:/var/data/snapshots:ro
       - demo-handoff:/demo-handoff:ro
       - type: bind
         source: ./compose.environments.yaml
@@ -223,6 +295,8 @@ services:
       start_period: 10s
       retries: 8
     depends_on:
+      dd-redis:
+        condition: service_healthy
       dd-portal:
         condition: service_healthy
       dd-api:
@@ -230,10 +304,52 @@ services:
       table-data-api:
         condition: service_healthy
 
+  admin-console-ui:
+    image: admin-console:local
+    pull_policy: never
+    command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
+    ports:
+      - "127.0.0.1:8010:8501"
+    environment:
+      <<: *redis-common-env
+      ENVIRONMENT: development
+      ENABLE_MOCK_AUTH: "true"
+      ADMIN_CONSOLE_API_URL: http://admin-console:8010
+      ADMIN_CONSOLE_REDIRECT_URI: http://localhost:8011/api/v1/auth/callback
+      ENVIRONMENTS_CONFIG: /etc/admin-console/environments.yaml
+      SNAPSHOT_DB_PATH: /var/data/snapshots/admin_console_ro.duckdb
+    volumes:
+      - admin-console-snapshots:/var/data/snapshots:ro
+      - ./compose.environments.yaml:/etc/admin-console/environments.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    depends_on:
+      admin-console:
+        condition: service_healthy
+
+  admin-console-sync:
+    image: admin-console:local
+    pull_policy: never
+    command: ["python", "-m", "src.worker"]
+    environment:
+      <<: *redis-common-env
+      ENVIRONMENT: development
+      SNAPSHOT_DB_PATH: /var/data/snapshots/admin_console_ro.duckdb
+    volumes:
+      - admin-console-snapshots:/var/data/snapshots
+    depends_on:
+      admin-console:
+        condition: service_healthy
+
 volumes:
   catalog:
   demo-handoff:
   dictionary-state:
   portal-state:
+  redis-data:
   table-api-data:
-  admin-console-data:
+  table-api-snapshots:
+  admin-console-snapshots:

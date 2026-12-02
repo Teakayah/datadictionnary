@@ -14,15 +14,26 @@ def client():
             yield client
 
 def test_app_routing_and_cors(client):
-    # Test that CORS headers are applied
-    response = client.options("/health/live", headers={"Origin": "https://example.com", "Access-Control-Request-Method": "GET"})
+    # Strict dev CORS via platform_core.middleware.build_cors_origins()
+    response = client.options(
+        "/health/live",
+        headers={"Origin": "http://localhost:8501", "Access-Control-Request-Method": "GET"},
+    )
     assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == "*"
+    assert response.headers["access-control-allow-origin"] == "http://localhost:8501"
     assert "GET" in response.headers["access-control-allow-methods"]
 
+    # Untrusted external origin is not allowed
+    bad_cors = client.options(
+        "/health/live",
+        headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in bad_cors.headers
+
     # Test that the lifespan and basic routes are connected properly
-    response = client.get("/health/live")
+    response = client.get("/health/live", headers={"X-Correlation-ID": "trace-health-1"})
     assert response.status_code == 200
+    assert response.headers["x-correlation-id"] == "trace-health-1"
 
 def test_dictionary_login_preserves_table_and_reuses_its_own_session(client, monkeypatch):
     from fastapi.responses import RedirectResponse
@@ -49,20 +60,19 @@ def test_security_headers_middleware(client):
     response = client.get("/health/live")
     assert response.status_code == 200
 
-    # Check headers
     headers = response.headers
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "DENY"
-    assert headers["referrer-policy"] == "strict-origin-when-cross-origin"
-    assert headers["x-xss-protection"] == "0"
     assert headers["cache-control"] == "no-store"
+    assert "frame-ancestors 'none'" in headers["content-security-policy"]
+    assert "x-correlation-id" in headers
 
 @pytest.mark.anyio
 async def test_security_headers_middleware_not_http_direct():
-    from src.api.main import _SecurityHeadersMiddleware
+    from platform_core.middleware import SecurityHeadersMiddleware
 
     mock_app = AsyncMock()
-    middleware = _SecurityHeadersMiddleware(mock_app)
+    middleware = SecurityHeadersMiddleware(mock_app)
 
     scope = {"type": "websocket"}
     receive = AsyncMock()
@@ -72,42 +82,16 @@ async def test_security_headers_middleware_not_http_direct():
     mock_app.assert_called_once_with(scope, receive, send)
 
 def test_production_environment_header():
-    original_env = os.environ.get("ENVIRONMENT")
-
     with patch.dict(os.environ, {"ENVIRONMENT": "production"}):
-        import src.api.main
-
-        # Test reloading the module strictly, but we must restore it to avoid breaking others
-        # Use a try/finally block to ensure the state is always restored
-        try:
-            importlib.reload(src.api.main)
-            assert any(h[0] == b"strict-transport-security" for h in src.api.main._SECURITY_HEADERS)
-        finally:
-            # Crucially, restore the module state to the non-production env for subsequent tests!
-            restore_env = {"ENVIRONMENT": original_env} if original_env is not None else {}
-            # If the variable wasn't set, patch.dict isn't great at un-setting, but it's okay,
-            # setting it to "test" is fine as a fallback
-            if original_env is None:
-                restore_env = {"ENVIRONMENT": "test"}
-
-            with patch.dict(os.environ, restore_env):
-                importlib.reload(src.api.main)
+        with patch("src.api.main._validate_auth_config"):
+            from src.api.main import app
+            with TestClient(app) as prod_client:
+                resp = prod_client.get("/health/live")
+                assert resp.headers.get("strict-transport-security") == "max-age=31536000; includeSubDomains"
 
 
 def test_allowed_origins_empty_outside_development():
-    original_env = os.environ.get("ENVIRONMENT")
-    original_origins = os.environ.get("ALLOWED_ORIGINS")
-    try:
-        with patch.dict(os.environ, {"ENVIRONMENT": "production", "ALLOWED_ORIGINS": ""}):
-            import src.api.main
-            importlib.reload(src.api.main)
-            assert src.api.main.ALLOWED_ORIGINS == []
-    finally:
-        restore = {"ENVIRONMENT": original_env or "development"}
-        if original_origins is not None:
-            restore["ALLOWED_ORIGINS"] = original_origins
-        else:
-            os.environ.pop("ALLOWED_ORIGINS", None)
-        with patch.dict(os.environ, restore):
-            import src.api.main
-            importlib.reload(src.api.main)
+    from platform_core.middleware import build_cors_origins
+
+    with patch.dict(os.environ, {"ENVIRONMENT": "production"}):
+        assert build_cors_origins() == []

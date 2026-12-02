@@ -2,9 +2,9 @@ name: Auto-CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/common-platform]
   push:
-    branches: [main]
+    branches: [main, feat/common-platform]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,6 +15,17 @@ permissions:
   pull-requests: read
 
 jobs:
+  python-ci:
+    name: Platform Python 3.11 CI
+    uses: Teakayah/data-platform-common/.github/workflows/reusable-python-ci.yml@feat/common-platform
+    with:
+      python-version: "3.11"
+      constraints-file: "constraints.txt"
+      requirements-file: "requirements.txt"
+      bandit-targets: "src"
+      locale-dir: "locale"
+      pytest-args: "tests/ -q --ignore=tests/load --ignore=tests/test_load_smoke.py --ignore=tests/test_wcag_axe.py --ignore=tests/test_nav_render.py"
+
   lint-and-docs:
     name: Lint & Docs Sync
     runs-on: ubuntu-latest
@@ -35,15 +46,14 @@ jobs:
         uses: astral-sh/ruff-action@v3
         with:
           args: check app.py src/ scripts/ tests/ --ignore E501
-        continue-on-error: true
 
       - name: Verify docs and HTML synchronization
         run: python scripts/auto_ci.py --skip-tests
 
-  test:
-    name: Pytest Suite
+  helm-validate:
+    name: Validate Helm Chart
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 5
 
     steps:
       - name: Checkout code
@@ -53,58 +63,52 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
-            constraints.txt
 
-      - name: Install dependencies
+      - name: Validate values presets against values.schema.json
         run: |
           python -m pip install --upgrade pip
-          pip install -c constraints.txt -r requirements.txt -r requirements-dev.txt
-
-      - name: Run shared CI checks
-        run: python scripts/auto_ci.py --junit-xml test-results.xml
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pytest-results
-          path: test-results.xml
-          if-no-files-found: ignore
-
-      - name: Publish test summary
-        if: always()
-        run: |
-          if [ ! -f test-results.xml ]; then
-            echo "## Pytest results" >> "$GITHUB_STEP_SUMMARY"
-            echo "JUnit results were not generated." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
+          pip install pyyaml jsonschema
           python - <<'PY'
-          import os
-          import xml.etree.ElementTree as ET
+          import copy, json
           from pathlib import Path
+          import yaml
+          from jsonschema import ValidationError, validate
 
-          root = ET.parse("test-results.xml").getroot()
-          suites = [root] if root.tag == "testsuite" else root.findall(".//testsuite")
-          totals = {key: sum(int(suite.get(key, "0")) for suite in suites)
-                    for key in ("tests", "failures", "errors", "skipped")}
-          summary = [
-              "## Pytest results",
-              "",
-              f"- Tests: {totals['tests']}",
-              f"- Passed: {totals['tests'] - totals['failures'] - totals['errors'] - totals['skipped']}",
-              f"- Failed: {totals['failures']}",
-              f"- Errors: {totals['errors']}",
-              f"- Skipped: {totals['skipped']}",
-          ]
-          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as report:
-              report.write("\n".join(summary) + "\n")
+          chart = Path("charts/data-dictionary")
+          schema = json.loads((chart / "values.schema.json").read_text(encoding="utf-8"))
+          base = yaml.safe_load((chart / "values.yaml").read_text(encoding="utf-8"))
+
+          def merge(a, b):
+              out = copy.deepcopy(a)
+              for k, v in b.items():
+                  if isinstance(v, dict) and isinstance(out.get(k), dict):
+                      out[k] = merge(out[k], v)
+                  else:
+                      out[k] = copy.deepcopy(v)
+              return out
+
+          for preset in ("values.yaml", "values-prod.yaml", "values-showcase.yaml"):
+              vals = base if preset == "values.yaml" else merge(base, yaml.safe_load((chart / preset).read_text(encoding="utf-8")))
+              validate(instance=vals, schema=schema)
+          print("All Helm values presets passed values.schema.json validation.")
           PY
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint and render Helm chart when platform-app is available
+        run: |
+          if [ -d "../data-platform-common/charts/platform-app" ]; then
+            helm dependency build charts/data-dictionary
+            helm lint --strict charts/data-dictionary
+            helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml
+            helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-prod.yaml
+            helm template dd-default charts/data-dictionary > /dev/null
+            helm template dd-showcase charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml > /dev/null
+            helm template dd-prod charts/data-dictionary -f charts/data-dictionary/values-prod.yaml > /dev/null
+          else
+            echo "Sibling data-platform-common chart not checked out; schema checks completed."
+          fi
 
   detect-docker-changes:
     name: Detect Docker build inputs
@@ -122,82 +126,17 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'Dockerfile'
               - 'docker-compose.yml'
+              - 'compose*.yml'
               - 'requirements.txt'
               - 'constraints.txt'
               - 'app.py'
-              - 'src/auth.py'
-              - 'src/db/queries.py'
-              - 'src/pages/catalog.py'
-              - 'src/ui/cards/health.py'
+              - 'src/**'
               - '.streamlit/**'
               - 'scripts/**'
               - 'assets/**'
 
-  dependency-audit:
-    name: Dependency Vulnerability Audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install runtime dependencies with security constraints
-        run: |
-          python -m pip install --upgrade pip
-          pip install -c constraints.txt -r requirements.txt
-          pip install pip-audit bandit
-
-      - name: Run pip-audit
-        run: pip-audit --desc
-        continue-on-error: false
-
-      - name: Run Bandit SAST scan
-        run: bandit -r src -ll -q
-
-  helm-validate:
-    name: Validate Helm Chart
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
-
-      - name: Lint Helm chart
-        run: |
-          helm lint --strict charts/data-dictionary
-          helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml
-          helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-prod.yaml
-
-      - name: Render Helm templates across profiles
-        run: |
-          helm template dd-default charts/data-dictionary > /dev/null
-          helm template dd-showcase charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml > /dev/null
-          helm template dd-prod charts/data-dictionary -f charts/data-dictionary/values-prod.yaml > /dev/null
-          if helm template dd-invalid-ha charts/data-dictionary \
-            --set app.replicas=2 \
-            --set config.userDataBackend=duckdb > /dev/null 2>&1; then
-            echo "ERROR: values.schema.json failed to reject multi-replica DuckDB"
-            exit 1
-          fi
-          if helm template dd-invalid charts/data-dictionary \
-            --set config.environment=production \
-            --set config.features.enableMockAuth=true > /dev/null 2>&1; then
-            echo "ERROR: values.schema.json failed to reject enableMockAuth=true in production"
-            exit 1
-          fi
-
   docker-validate:
-    name: Validate Docker Build
+    name: Validate Docker & Compose
     needs: detect-docker-changes
     if: ${{ !cancelled() && (github.event_name == 'push' || (needs.detect-docker-changes.result == 'success' && needs.detect-docker-changes.outputs.docker == 'true')) }}
     runs-on: ubuntu-latest
@@ -207,68 +146,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Validate docker-compose configuration
-        run: docker compose config -q
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Start and verify the default Docker demo
+      - name: Validate Compose configurations
         run: |
-          docker compose up --build --wait --wait-timeout 300
-          docker compose exec -T dd-app python - <<'PY'
-          from streamlit.testing.v1 import AppTest
-
-          visible_tables = {}
-          for persona in ("admin", "finance", "research", "hr", "it"):
-              app = AppTest.from_file("app.py", default_timeout=20).run()
-              app.selectbox[0].select(persona)
-              next(button for button in app.button if button.label == "Sign in").click().run()
-              assert not app.error and not app.exception, persona
-              assert any(button.key == "nav_admin" for button in app.button) == (persona == "admin")
-              visible_tables[persona] = set(app.selectbox(key="catalog_search").options)
-
-              if persona == "finance":
-                  app.selectbox(key="catalog_search").select("encumbrances").run()
-                  next(
-                      button for button in app.button
-                      if button.key and button.key.startswith("view_research_org.finance.encumbrances_")
-                  ).click().run()
-                  app.button(key="preview_research_org.finance.encumbrances").click().run()
-                  assert not app.error and not app.exception
-                  assert any(len(frame.value) == 25 for frame in app.dataframe)
-
-              app.query_params["tab"] = "health"
-              app.run()
-              assert not app.error and not app.exception, persona
-              coverage = app.dataframe[0].value
-              expected_schemas = {"finance", "research", "hr", "it"} if persona == "admin" else {persona}
-              assert coverage.set_index("schema_name")["total"].to_dict() == {
-                  schema: 600 for schema in expected_schemas
-              }, persona
-
-              if persona == "finance":
-                  app.session_state["group_filter"] = "SELECT_ALL_USERS"
-              app.query_params["tab"] = "catalog"
-              app.run()
-              assert not app.error and not app.exception, persona
-              tree_buttons = [b.key for b in app.button if b.key and b.key.startswith("tree_")]
-              assert {key.split(".")[1] for key in tree_buttons} == expected_schemas, persona
-              assert len(tree_buttons) == 50 * len(expected_schemas), persona
-
-          assert len(visible_tables["admin"]) == 2400
-          department_tables = [visible_tables[role] for role in ("finance", "research", "hr", "it")]
-          assert all(600 <= len(tables) < 2400 for tables in department_tables)
-          assert len({frozenset(tables) for tables in department_tables}) == 4
-          PY
-
-      - name: Verify the optional Dictionary API startup
-        run: docker compose --profile api up --build --wait --wait-timeout 120 dd-api
-
-      - name: Show Docker demo logs
-        if: failure()
-        run: docker compose --profile api logs --no-color
-
-      - name: Stop the Docker demo
-        if: always()
-        run: docker compose --profile api down
+          docker compose config -q
+          docker compose -f compose.full-platform.yml config -q

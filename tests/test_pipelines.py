@@ -14,10 +14,12 @@ Coverage:
 """
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone; UTC = timezone.utc
 from unittest.mock import patch, MagicMock
 
+import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -25,6 +27,20 @@ APP_PATH = os.path.join(os.path.dirname(__file__), "..", "app.py")
 PIPELINE_GROUP = "pipeline_group_id"
 ADMIN_GROUP    = "admin_group_id"
 STANDARD_GROUP = "finance_group"
+
+
+def _mock_pipeline_http(json_data: dict | None = None, *, status_code: int = 200):
+    """Capture httpx requests via MockTransport and return a create_sync_client patcher."""
+    recorded: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        recorded.append(request)
+        return httpx.Response(status_code, json=json_data or {})
+
+    def _factory(**kwargs):
+        return httpx.Client(transport=httpx.MockTransport(_handler), timeout=kwargs.get("timeout", 20))
+
+    return patch("src.pipelines.create_sync_client", side_effect=_factory), recorded
 
 
 # ── Unit tests ────────────────────────────────────────────────────────────────
@@ -262,37 +278,34 @@ class TestGetSpToken:
             mock_app.acquire_token_for_client.assert_called_once_with(scopes=["my-resource/.default"])
 
 class TestTriggerBackends:
-    @patch("requests.post")
     @patch("src.pipelines._get_sp_token")
     @patch("src.pipelines._save_run")
-    def test_trigger_databricks_success(self, mock_save_run, mock_get_token, mock_post):
+    def test_trigger_databricks_success(self, mock_save_run, mock_get_token):
         from src.pipelines import _trigger_databricks
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"run_id": 12345}
-        mock_post.return_value = mock_resp
+        patcher, recorded = _mock_pipeline_http({"run_id": 12345})
 
         pipeline = {
             "pipeline_id": "pipe1",
             "databricks_job_id": "42"
         }
 
-        _trigger_databricks(pipeline, "user1")
+        with patch("src.pipelines.DATABRICKS_HOST_URL", "adb-123.azuredatabricks.net"), patcher:
+            _trigger_databricks(pipeline, "user1")
 
         mock_get_token.assert_called_once()
-        mock_post.assert_called_once()
-        mock_resp.raise_for_status.assert_called_once()
+        assert len(recorded) == 1
+        assert recorded[0].method == "POST"
+        assert json.loads(recorded[0].content) == {"job_id": 42}
+        assert recorded[0].headers["Authorization"] == "Bearer fake-token"
         mock_save_run.assert_called_once_with("pipe1", "12345", "user1")
 
-    @patch("requests.post")
     @patch("src.pipelines._get_sp_token")
     @patch("src.pipelines._save_run")
-    def test_trigger_adf_success(self, mock_save_run, mock_get_token, mock_post):
+    def test_trigger_adf_success(self, mock_save_run, mock_get_token):
         from src.pipelines import _trigger_adf
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"runId": "adf-run-123"}
-        mock_post.return_value = mock_resp
+        patcher, recorded = _mock_pipeline_http({"runId": "adf-run-123"})
 
         pipeline = {
             "pipeline_id": "pipe2",
@@ -302,22 +315,20 @@ class TestTriggerBackends:
             "adf_pipeline_name": "pipe_name_1"
         }
 
-        _trigger_adf(pipeline, "user2")
+        with patcher:
+            _trigger_adf(pipeline, "user2")
 
         mock_get_token.assert_called_once()
-        mock_post.assert_called_once()
-        mock_resp.raise_for_status.assert_called_once()
+        assert len(recorded) == 1
+        assert recorded[0].method == "POST"
         mock_save_run.assert_called_once_with("pipe2", "adf-run-123", "user2")
 
-    @patch("requests.post")
     @patch("src.pipelines._get_sp_token")
     @patch("src.pipelines._save_run")
-    def test_trigger_ado_success(self, mock_save_run, mock_get_token, mock_post):
+    def test_trigger_ado_success(self, mock_save_run, mock_get_token):
         from src.pipelines import _trigger_ado
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"id": 999}
-        mock_post.return_value = mock_resp
+        patcher, recorded = _mock_pipeline_http({"id": 999})
 
         pipeline = {
             "pipeline_id": "pipe3",
@@ -326,11 +337,12 @@ class TestTriggerBackends:
             "ado_pipeline_id": "111"
         }
 
-        _trigger_ado(pipeline, "user3")
+        with patcher:
+            _trigger_ado(pipeline, "user3")
 
         mock_get_token.assert_called_once()
-        mock_post.assert_called_once()
-        mock_resp.raise_for_status.assert_called_once()
+        assert len(recorded) == 1
+        assert recorded[0].method == "POST"
         mock_save_run.assert_called_once_with("pipe3", "999", "user3")
 
 class TestTriggerPipeline:
@@ -583,33 +595,29 @@ class TestPollRunStatusUnknownBackend:
 
 
 class TestStatusDatabricks:
-    @patch("requests.get")
     @patch("src.pipelines._get_sp_token")
-    def test_status_databricks_pending(self, mock_get_token, mock_get):
+    def test_status_databricks_pending(self, mock_get_token):
         from src.pipelines import _status_databricks
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
+        patcher, _ = _mock_pipeline_http({
             "state": {
                 "life_cycle_state": "PENDING",
                 "state_message": "Waiting for resources"
             }
-        }
-        mock_get.return_value = mock_resp
+        })
 
-        result = _status_databricks("run-123")
+        with patch("src.pipelines.DATABRICKS_HOST_URL", "adb-123.azuredatabricks.net"), patcher:
+            result = _status_databricks("run-123")
         assert result["status"] == "PENDING"
         assert result["progress"] == 10
         assert result["message"] == "Waiting for resources"
         assert result["is_terminal"] is False
 
-    @patch("requests.get")
     @patch("src.pipelines._get_sp_token")
-    def test_status_databricks_running_with_tasks(self, mock_get_token, mock_get):
+    def test_status_databricks_running_with_tasks(self, mock_get_token):
         from src.pipelines import _status_databricks
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
+        patcher, _ = _mock_pipeline_http({
             "state": {"life_cycle_state": "RUNNING"},
             "tasks": [
                 {"state": {"life_cycle_state": "TERMINATED"}},
@@ -617,76 +625,70 @@ class TestStatusDatabricks:
                 {"state": {"life_cycle_state": "PENDING"}},
                 {"state": {"life_cycle_state": "TERMINATED"}}
             ]
-        }
-        mock_get.return_value = mock_resp
+        })
 
-        result = _status_databricks("run-123")
+        with patch("src.pipelines.DATABRICKS_HOST_URL", "adb-123.azuredatabricks.net"), patcher:
+            result = _status_databricks("run-123")
         assert result["status"] == "RUNNING"
         # 2 out of 4 tasks TERMINATED -> 50% * 90 = 45 progress
         assert result["progress"] == 45
         assert result["is_terminal"] is False
 
-    @patch("requests.get")
     @patch("src.pipelines._get_sp_token")
-    def test_status_databricks_terminated(self, mock_get_token, mock_get):
+    def test_status_databricks_terminated(self, mock_get_token):
         from src.pipelines import _status_databricks
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
+        patcher, _ = _mock_pipeline_http({
             "state": {
                 "life_cycle_state": "TERMINATED",
                 "result_state": "SUCCESS"
             }
-        }
-        mock_get.return_value = mock_resp
+        })
 
-        result = _status_databricks("run-123")
+        with patch("src.pipelines.DATABRICKS_HOST_URL", "adb-123.azuredatabricks.net"), patcher:
+            result = _status_databricks("run-123")
         assert result["status"] == "SUCCESS"
         assert result["progress"] == 100
         assert result["is_terminal"] is True
 
-    @patch("requests.get")
     @patch("src.pipelines._get_sp_token")
-    def test_status_adf(self, mock_get_token, mock_get):
+    def test_status_adf(self, mock_get_token):
         from src.pipelines import _status_adf
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
+        patcher, _ = _mock_pipeline_http({
             "status": "Succeeded",
             "message": "Done"
-        }
-        mock_get.return_value = mock_resp
+        })
 
         pipeline = {
             "adf_subscription_id": "sub1",
             "adf_resource_group": "rg1",
             "adf_factory_name": "fact1"
         }
-        result = _status_adf(pipeline, "run-123")
+        with patcher:
+            result = _status_adf(pipeline, "run-123")
 
         assert result["status"] == "Succeeded"
         assert result["progress"] == 100
         assert result["message"] == "Done"
         assert result["is_terminal"] is True
 
-    @patch("requests.get")
     @patch("src.pipelines._get_sp_token")
-    def test_status_ado(self, mock_get_token, mock_get):
+    def test_status_ado(self, mock_get_token):
         from src.pipelines import _status_ado
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
+        patcher, _ = _mock_pipeline_http({
             "state": "completed",
             "result": "succeeded"
-        }
-        mock_get.return_value = mock_resp
+        })
 
         pipeline = {
             "ado_organization": "org1",
             "ado_project": "proj1",
             "ado_pipeline_id": "12"
         }
-        result = _status_ado(pipeline, "run-123")
+        with patcher:
+            result = _status_ado(pipeline, "run-123")
 
         assert result["status"] == "succeeded"
         assert result["progress"] == 100
@@ -695,61 +697,54 @@ class TestStatusDatabricks:
 
 
 class TestCancelDatabricks:
-    @patch("requests.post")
     @patch("src.pipelines._get_sp_token")
-    def test_cancel_databricks_success(self, mock_get_token, mock_post):
+    def test_cancel_databricks_success(self, mock_get_token):
         from src.pipelines import _cancel_databricks
         mock_get_token.return_value = "fake-token"
-        mock_resp = MagicMock()
-        mock_post.return_value = mock_resp
+        patcher, recorded = _mock_pipeline_http({})
 
-        _cancel_databricks("12345")
+        with patch("src.pipelines.DATABRICKS_HOST_URL", "adb-123.azuredatabricks.net"), patcher:
+            _cancel_databricks("12345")
 
         mock_get_token.assert_called_once()
-        mock_post.assert_called_once()
-        mock_resp.raise_for_status.assert_called_once()
-
-        args, kwargs = mock_post.call_args
-        assert kwargs["json"] == {"run_id": 12345}
-        assert "Authorization" in kwargs["headers"]
-        assert kwargs["headers"]["Authorization"] == "Bearer fake-token"
+        assert len(recorded) == 1
+        assert recorded[0].method == "POST"
+        assert json.loads(recorded[0].content) == {"run_id": 12345}
+        assert recorded[0].headers["Authorization"] == "Bearer fake-token"
 
 
 class TestCancellationFunctions:
-    @patch("requests.post")
     @patch("src.pipelines._get_sp_token", return_value="token")
-    def test_cancel_adf(self, mock_get_token, mock_post):
+    def test_cancel_adf(self, mock_get_token):
         from src.pipelines import _cancel_adf
-        mock_resp = MagicMock()
-        mock_post.return_value = mock_resp
+        patcher, recorded = _mock_pipeline_http({})
 
         pipeline = {
             "adf_subscription_id": "sub1",
             "adf_resource_group": "rg1",
             "adf_factory_name": "fact1"
         }
-        _cancel_adf(pipeline, "run1")
+        with patcher:
+            _cancel_adf(pipeline, "run1")
 
-        mock_post.assert_called_once()
-        mock_resp.raise_for_status.assert_called_once()
+        assert len(recorded) == 1
+        assert recorded[0].method == "POST"
 
-    @patch("requests.patch")
     @patch("src.pipelines._get_sp_token", return_value="token")
-    def test_cancel_ado(self, mock_get_token, mock_patch):
+    def test_cancel_ado(self, mock_get_token):
         from src.pipelines import _cancel_ado
-        mock_resp = MagicMock()
-        mock_patch.return_value = mock_resp
+        patcher, recorded = _mock_pipeline_http({})
 
         pipeline = {
             "ado_organization": "org1",
             "ado_project": "proj1"
         }
-        _cancel_ado(pipeline, "run1")
+        with patcher:
+            _cancel_ado(pipeline, "run1")
 
-        mock_patch.assert_called_once()
-        args, kwargs = mock_patch.call_args
-        assert kwargs["json"] == {"status": "cancelling"}
-        mock_resp.raise_for_status.assert_called_once()
+        assert len(recorded) == 1
+        assert recorded[0].method == "PATCH"
+        assert json.loads(recorded[0].content) == {"status": "cancelling"}
 
     @patch("src.pipelines._cancel_adf")
     @patch("src.pipelines._clear_run")

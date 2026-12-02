@@ -1,6 +1,6 @@
 {{- $dictionary := index .Values "data-dictionary" -}}
 {{- $portal := index .Values "data-portal" -}}
-{{- if and $dictionary.networkPolicies.enabled $dictionary.api.enabled }}
+{{- if and $dictionary.networkPolicy.enabled $dictionary.api.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

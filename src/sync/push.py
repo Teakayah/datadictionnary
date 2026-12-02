@@ -445,7 +445,6 @@ def _process_sync_queue(conn=None) -> int:
             sync_id, stype, table_fn, payload_str, attempts, queued_by = row
             payload = json.loads(payload_str)
             if preclaimed:
-                # Postgres claim_pending_sync_batch already set status='syncing' and incremented attempts.
                 new_attempts = attempts
             else:
                 new_attempts = attempts + 1

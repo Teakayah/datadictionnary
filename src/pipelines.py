@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timezone; UTC = timezone.utc
 
 import streamlit as st
+from platform_core.http_client import create_sync_client
 
 from src.auth import is_admin, is_pipeline_user
 from src.config import (
@@ -133,6 +134,18 @@ def get_pipelines() -> list[dict]:
     """Return all pipeline definitions, oldest-first."""
     if is_demo_mode():
         return list(st.session_state.get(_DEMO_DEFS_KEY, []))
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("pipeline_definitions")
+                rows.sort(key=lambda r: str(r.get("created_at") or ""))
+                return [{c: r.get(c) for c in _PIPELINE_COLUMNS} for r in rows]
+        except Exception as exc:
+            logging.warning("Could not load write-behind pipeline definitions: %s", exc)
+        return []
     try:
         conn = get_db_connection()
         with conn.cursor() as cur:
@@ -193,6 +206,24 @@ def create_pipeline_def(params: PipelineDefParams) -> None:
     if is_demo_mode():
         st.session_state.setdefault(_DEMO_DEFS_KEY, []).append(pipeline)
         return
+    from src.db.write_behind import (
+        get_write_behind_runtime,
+        normalize_timestamp_value,
+        write_behind_active,
+    )
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rt.upsert(
+                "pipeline_definitions",
+                {
+                    **pipeline,
+                    "created_at": normalize_timestamp_value(pipeline["created_at"]),
+                },
+                actor=params.created_by,
+            )
+        return
     conn = _get_write_connection()
     with _db_write_lock:
         conn.execute(
@@ -219,12 +250,19 @@ def delete_pipeline_def(pipeline_id: str) -> None:
             p for p in ps if p["pipeline_id"] != pipeline_id
         ]
     else:
-        conn = _get_write_connection()
-        with _db_write_lock:
-            conn.execute(
-                "DELETE FROM user_data.pipeline_definitions WHERE pipeline_id = ?",
-                [pipeline_id],
-            )
+        from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+        if write_behind_active():
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rt.delete("pipeline_definitions", pipeline_id)
+        else:
+            conn = _get_write_connection()
+            with _db_write_lock:
+                conn.execute(
+                    "DELETE FROM user_data.pipeline_definitions WHERE pipeline_id = ?",
+                    [pipeline_id],
+                )
     _clear_run(pipeline_id)
 
 
@@ -234,6 +272,23 @@ def get_active_run(pipeline_id: str) -> Optional[dict]:
     """Return the active run for a pipeline, or None if no run is in flight."""
     if is_demo_mode():
         return st.session_state.get(_demo_run_key(pipeline_id))
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("pipeline_runs", pk_value=pipeline_id)
+                if not rows:
+                    return None
+                r = rows[0]
+                return {
+                    "pipeline_id": pipeline_id,
+                    **{c: r.get(c) for c in _RUN_COLUMNS},
+                }
+        except Exception as exc:
+            logging.warning("Could not load write-behind active run for %s: %s", pipeline_id, exc)
+        return None
     try:
         conn = get_db_connection()
         with conn.cursor() as cur:
@@ -268,6 +323,29 @@ def _save_run(pipeline_id: str, backend_run_id: str, triggered_by: str) -> None:
             "last_checked":   now,
         }
         return
+    from src.db.write_behind import (
+        get_write_behind_runtime,
+        normalize_timestamp_value,
+        write_behind_active,
+    )
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            now_iso = normalize_timestamp_value(now)
+            rt.upsert(
+                "pipeline_runs",
+                {
+                    "pipeline_id": pipeline_id,
+                    "backend_run_id": backend_run_id,
+                    "triggered_by": triggered_by,
+                    "triggered_at": now_iso,
+                    "status": "started",
+                    "last_checked": now_iso,
+                },
+                actor=triggered_by,
+            )
+        return
     conn = _get_write_connection()
     with _db_write_lock:
         conn.execute(
@@ -294,6 +372,22 @@ def _update_run(pipeline_id: str, status: str) -> None:
             run["status"] = status
             run["last_checked"] = datetime.now(UTC)
         return
+    from src.db.write_behind import (
+        get_write_behind_runtime,
+        normalize_timestamp_value,
+        write_behind_active,
+    )
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rows = rt.read_merged("pipeline_runs", pk_value=pipeline_id)
+            if rows:
+                updated = dict(rows[0])
+                updated["status"] = status
+                updated["last_checked"] = normalize_timestamp_value(datetime.now(UTC))
+                rt.upsert("pipeline_runs", updated)
+        return
     conn = _get_write_connection()
     with _db_write_lock:
         conn.execute(
@@ -307,6 +401,13 @@ def _clear_run(pipeline_id: str) -> None:
     """Remove the active-run record for ``pipeline_id`` (idempotent)."""
     if is_demo_mode():
         st.session_state.pop(_demo_run_key(pipeline_id), None)
+        return
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rt.delete("pipeline_runs", pipeline_id)
         return
     conn = _get_write_connection()
     with _db_write_lock:
@@ -333,23 +434,21 @@ def trigger_pipeline(pipeline: dict, triggered_by: str) -> None:
 
 
 def _trigger_databricks(pipeline: dict, triggered_by: str) -> None:
-    import requests
     job_id = pipeline["databricks_job_id"]
     host   = DATABRICKS_HOST_URL.rstrip("/")
     token  = _get_sp_token(_RESOURCE_DATABRICKS)
-    resp = requests.post(
-        f"https://{host}/api/2.1/jobs/run-now",
-        json={"job_id": int(job_id)},
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30,
-    )
+    with create_sync_client(timeout=30) as client:
+        resp = client.post(
+            f"https://{host}/api/2.1/jobs/run-now",
+            json={"job_id": int(job_id)},
+            headers={"Authorization": f"Bearer {token}"},
+        )
     resp.raise_for_status()
     run_id = str(resp.json()["run_id"])
     _save_run(pipeline["pipeline_id"], run_id, triggered_by)
 
 
 def _trigger_adf(pipeline: dict, triggered_by: str) -> None:
-    import requests
     sub  = _safe_url_segment(pipeline.get("adf_subscription_id"), "adf_subscription_id")
     rg   = _safe_url_segment(pipeline.get("adf_resource_group"), "adf_resource_group")
     fact = _safe_url_segment(pipeline.get("adf_factory_name"), "adf_factory_name")
@@ -360,14 +459,14 @@ def _trigger_adf(pipeline: dict, triggered_by: str) -> None:
         f"/providers/Microsoft.DataFactory/factories/{fact}"
         f"/pipelines/{pipe}/createRun?api-version=2018-06-01"
     )
-    resp = requests.post(url, json={}, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    with create_sync_client(timeout=30) as client:
+        resp = client.post(url, json={}, headers={"Authorization": f"Bearer {token}"})
     resp.raise_for_status()
     run_id = resp.json()["runId"]
     _save_run(pipeline["pipeline_id"], run_id, triggered_by)
 
 
 def _trigger_ado(pipeline: dict, triggered_by: str) -> None:
-    import requests
     org  = _safe_url_segment(pipeline.get("ado_organization"), "ado_organization")
     proj = _safe_url_segment(pipeline.get("ado_project"), "ado_project")
     pid  = _safe_url_segment(pipeline.get("ado_pipeline_id"), "ado_pipeline_id")
@@ -376,7 +475,8 @@ def _trigger_ado(pipeline: dict, triggered_by: str) -> None:
         f"https://dev.azure.com/{org}/{proj}"
         f"/_apis/pipelines/{pid}/runs?api-version=7.0"
     )
-    resp = requests.post(url, json={}, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    with create_sync_client(timeout=30) as client:
+        resp = client.post(url, json={}, headers={"Authorization": f"Bearer {token}"})
     resp.raise_for_status()
     run_id = str(resp.json()["id"])
     _save_run(pipeline["pipeline_id"], run_id, triggered_by)
@@ -409,15 +509,14 @@ def poll_run_status(pipeline: dict, run: dict) -> dict[str, Any]:
 
 
 def _status_databricks(run_id: str) -> dict:
-    import requests
     host  = DATABRICKS_HOST_URL.rstrip("/")
     token = _get_sp_token(_RESOURCE_DATABRICKS)
-    resp  = requests.get(
-        f"https://{host}/api/2.1/jobs/runs/get",
-        params={"run_id": run_id},
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=20,
-    )
+    with create_sync_client(timeout=20) as client:
+        resp = client.get(
+            f"https://{host}/api/2.1/jobs/runs/get",
+            params={"run_id": run_id},
+            headers={"Authorization": f"Bearer {token}"},
+        )
     resp.raise_for_status()
     data    = resp.json()
     state   = data.get("state", {})
@@ -436,7 +535,6 @@ def _status_databricks(run_id: str) -> dict:
 
 
 def _status_adf(pipeline: dict, run_id: str) -> dict:
-    import requests
     sub  = _safe_url_segment(pipeline.get("adf_subscription_id"), "adf_subscription_id")
     rg   = _safe_url_segment(pipeline.get("adf_resource_group"), "adf_resource_group")
     fact = _safe_url_segment(pipeline.get("adf_factory_name"), "adf_factory_name")
@@ -447,7 +545,8 @@ def _status_adf(pipeline: dict, run_id: str) -> dict:
         f"/providers/Microsoft.DataFactory/factories/{fact}"
         f"/pipelineruns/{safe_run_id}?api-version=2018-06-01"
     )
-    resp = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    with create_sync_client(timeout=20) as client:
+        resp = client.get(url, headers={"Authorization": f"Bearer {token}"})
     resp.raise_for_status()
     data    = resp.json()
     status  = data.get("status", "Queued")
@@ -458,7 +557,6 @@ def _status_adf(pipeline: dict, run_id: str) -> dict:
 
 
 def _status_ado(pipeline: dict, run_id: str) -> dict:
-    import requests
     org  = _safe_url_segment(pipeline.get("ado_organization"), "ado_organization")
     proj = _safe_url_segment(pipeline.get("ado_project"), "ado_project")
     pid  = _safe_url_segment(pipeline.get("ado_pipeline_id"), "ado_pipeline_id")
@@ -468,7 +566,8 @@ def _status_ado(pipeline: dict, run_id: str) -> dict:
         f"https://dev.azure.com/{org}/{proj}"
         f"/_apis/pipelines/{pid}/runs/{safe_run_id}?api-version=7.0"
     )
-    resp = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    with create_sync_client(timeout=20) as client:
+        resp = client.get(url, headers={"Authorization": f"Bearer {token}"})
     resp.raise_for_status()
     data    = resp.json()
     state   = data.get("state", "inProgress")
@@ -500,20 +599,18 @@ def cancel_run(pipeline: dict, run: dict) -> None:
 
 
 def _cancel_databricks(run_id: str) -> None:
-    import requests
     host  = DATABRICKS_HOST_URL.rstrip("/")
     token = _get_sp_token(_RESOURCE_DATABRICKS)
-    resp  = requests.post(
-        f"https://{host}/api/2.1/jobs/runs/cancel",
-        json={"run_id": int(run_id)},
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=20,
-    )
+    with create_sync_client(timeout=20) as client:
+        resp = client.post(
+            f"https://{host}/api/2.1/jobs/runs/cancel",
+            json={"run_id": int(run_id)},
+            headers={"Authorization": f"Bearer {token}"},
+        )
     resp.raise_for_status()
 
 
 def _cancel_adf(pipeline: dict, run_id: str) -> None:
-    import requests
     sub  = _safe_url_segment(pipeline.get("adf_subscription_id"), "adf_subscription_id")
     rg   = _safe_url_segment(pipeline.get("adf_resource_group"), "adf_resource_group")
     fact = _safe_url_segment(pipeline.get("adf_factory_name"), "adf_factory_name")
@@ -524,12 +621,12 @@ def _cancel_adf(pipeline: dict, run_id: str) -> None:
         f"/providers/Microsoft.DataFactory/factories/{fact}"
         f"/pipelineruns/{safe_run_id}/cancel?api-version=2018-06-01"
     )
-    resp = requests.post(url, json={}, headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    with create_sync_client(timeout=20) as client:
+        resp = client.post(url, json={}, headers={"Authorization": f"Bearer {token}"})
     resp.raise_for_status()
 
 
 def _cancel_ado(pipeline: dict, run_id: str) -> None:
-    import requests
     org  = _safe_url_segment(pipeline.get("ado_organization"), "ado_organization")
     proj = _safe_url_segment(pipeline.get("ado_project"), "ado_project")
     safe_run_id = _safe_url_segment(run_id, "run_id")
@@ -539,10 +636,10 @@ def _cancel_ado(pipeline: dict, run_id: str) -> None:
         f"https://dev.azure.com/{org}/{proj}"
         f"/_apis/build/builds/{safe_run_id}?api-version=7.0"
     )
-    resp = requests.patch(
-        url,
-        json={"status": "cancelling"},
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        timeout=20,
-    )
+    with create_sync_client(timeout=20) as client:
+        resp = client.patch(
+            url,
+            json={"status": "cancelling"},
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
     resp.raise_for_status()

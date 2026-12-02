@@ -246,10 +246,10 @@ SHA-256 hash of the query arguments and the caller's group set.
 If `REDIS_URL` is unset or Redis is unreachable, the API continues to work
 without caching — every request hits the database directly.
 
-To deploy Redis in Kubernetes, apply the bundled manifests:
+To deploy Redis in Kubernetes, enable it in `charts/data-dictionary/values.yaml` (enforced with `--requirepass`, AOF persistence, and TLS in production via `platform-app`):
 
 ```bash
-kubectl apply -f k8s/deployment-redis.yaml -f k8s/service-redis.yaml -f k8s/pvc-redis.yaml
+helm upgrade --install data-dictionary charts/data-dictionary -f charts/data-dictionary/values-prod.yaml
 ```
 
-Then set `REDIS_URL=redis://dd-redis:6379` in `k8s/configmap.yaml`.
+The chart sets `REDIS_URL=rediss://<release>-redis:6379` (or `redis://` when TLS is disabled in dev) and injects `REDIS_PASSWORD` from the configured Kubernetes Secret.

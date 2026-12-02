@@ -3,17 +3,18 @@
 profile: production
 
 data-dictionary:
+  environment: production
+  auth:
+    enableMockAuth: false
+    apiAudience: api://replace-with-shared-audience
   image:
     repository: ghcr.io/teakayah/datadictionnary
     digest: ""
-  storage:
+  persistence:
     storageClassName: ""
-  secrets:
-    existingSecret: dd-secrets
   config:
-    redirectUri: https://data.example.org/dictionary/
-    apiAudience: api://replace-with-shared-audience
-    allowedOrigins: https://data.example.org
+    REDIRECT_URI: https://data.example.org/dictionary/
+    ALLOWED_ORIGINS: https://data.example.org
 
 data-portal:
   image:

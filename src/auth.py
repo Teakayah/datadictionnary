@@ -33,13 +33,19 @@ from __future__ import annotations
 from typing import Optional
 import logging
 import functools
+import json
 import os
 import secrets
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import msal
 import streamlit as st
+from platform_core.auth import (
+    RedisMSALSessionManager,
+    sanitize_return_to,
+)
+from platform_core.redis_client import get_redis_client
 
 from src.config import (
     CLIENT_ID, AUTHORITY, CLIENT_SECRET, SCOPE, REDIRECT_URI, TENANT_ID, MOCK_DEPT, is_demo_mode,
@@ -52,42 +58,126 @@ from src.ui.header import render_footer, MS_LOGO_SVG
 # Trigger a silent token refresh this many seconds before actual expiry.
 TOKEN_REFRESH_BUFFER_S = 300  # 5 minutes
 
-
-def _load_session_token_cache():
-    """Load the per-session MSAL SerializableTokenCache from session_state."""
-    cache = msal.SerializableTokenCache()
-    serialized = st.session_state.get("_msal_token_cache")
-    if isinstance(serialized, str) and serialized and hasattr(cache, "deserialize"):
-        try:
-            cache.deserialize(serialized)
-        except Exception as exc:
-            logging.warning("Failed to deserialize session MSAL token cache: %s", exc)
-    return cache
+_SESSION_MANAGERS: dict[tuple[str, str, str, str, str], RedisMSALSessionManager] = {}
 
 
-def _persist_session_token_cache(msal_app) -> None:
-    """Persist the per-session MSAL token cache back into session_state."""
-    cache = getattr(msal_app, "token_cache", None)
-    if cache is None or not hasattr(cache, "serialize"):
-        return
-    if getattr(cache, "has_state_changed", True):
-        serialized = cache.serialize()
-        if isinstance(serialized, str):
-            st.session_state["_msal_token_cache"] = serialized
-
-
-def get_msal_app():
-    """Build a per-session MSAL ConfidentialClientApplication isolated to session_state."""
-    cache = _load_session_token_cache()
+def _build_msal_app_factory(**kwargs):
     return msal.ConfidentialClientApplication(
-        CLIENT_ID,
-        authority=AUTHORITY,
-        client_credential=CLIENT_SECRET,
-        token_cache=cache,
+        kwargs["client_id"],
+        authority=kwargs["authority"],
+        client_credential=kwargs["client_credential"],
+        token_cache=kwargs["token_cache"],
     )
 
 
-get_msal_app.clear = lambda: st.session_state.pop("_msal_token_cache", None)
+def get_session_manager() -> RedisMSALSessionManager:
+    """Return a ``RedisMSALSessionManager`` scoped to the current Entra config."""
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    env = os.getenv("ENVIRONMENT", "development").strip().lower() or "development"
+    key = (
+        str(CLIENT_ID or ""),
+        str(AUTHORITY or ""),
+        str(CLIENT_SECRET or ""),
+        str(TENANT_ID or ""),
+        f"{env}:{redis_url}",
+    )
+    mgr = _SESSION_MANAGERS.get(key)
+    if mgr is None:
+        allow_mem = env == "development" or "PYTEST_CURRENT_TEST" in os.environ
+        redis_client = get_redis_client(
+            redis_url or None,
+            allow_in_memory_fallback=allow_mem,
+            password=os.getenv("REDIS_PASSWORD") or None,
+            ssl_ca_certs=os.getenv("REDIS_TLS_CA_FILE") or None,
+        )
+        mgr = RedisMSALSessionManager(
+            redis_client=redis_client,
+            client_id=CLIENT_ID or "",
+            client_secret=CLIENT_SECRET or "",
+            tenant_id=TENANT_ID or "",
+            authority=AUTHORITY,
+            key_prefix="ddic",
+            msal_app_factory=_build_msal_app_factory,
+        )
+        _SESSION_MANAGERS[key] = mgr
+    return mgr
+
+
+def _load_session_token_cache():
+    """Load the per-session MSAL SerializableTokenCache from Redis via RedisMSALSessionManager."""
+    mgr = get_session_manager()
+    sid = st.session_state.get("_dd_msal_session_id")
+    serialized = None
+    if isinstance(sid, str) and sid:
+        record = mgr._get_session_record(sid)
+        if isinstance(record, dict):
+            serialized = record.get("msal_cache")
+    if not serialized:
+        legacy = st.session_state.get("_msal_token_cache")
+        if isinstance(legacy, str) and legacy:
+            serialized = legacy
+    try:
+        return mgr._deserialize_cache(serialized)
+    except Exception as exc:
+        logging.warning("Failed to deserialize session MSAL token cache: %s", exc)
+        return msal.SerializableTokenCache()
+
+
+def _persist_session_token_cache(msal_app) -> None:
+    """Persist the per-session MSAL token cache into Redis via RedisMSALSessionManager."""
+    cache = getattr(msal_app, "token_cache", None)
+    if cache is None or not hasattr(cache, "serialize"):
+        return
+    if not getattr(cache, "has_state_changed", True):
+        return
+    serialized = cache.serialize()
+    if not isinstance(serialized, str):
+        return
+    mgr = get_session_manager()
+    sid = st.session_state.get("_dd_msal_session_id")
+    user_info = {
+        "oid": st.session_state.get("user_oid") or "",
+        "home_account_id": st.session_state.get("home_account_id") or "",
+        "email": st.session_state.get("user_email") or "",
+        "name": st.session_state.get("user_name") or "",
+        "groups": st.session_state.get("user_groups") or [],
+    }
+    if isinstance(sid, str) and sid:
+        record = mgr._get_session_record(sid)
+        if isinstance(record, dict):
+            record["msal_cache"] = serialized
+            for k, v in user_info.items():
+                if v:
+                    record[k] = v
+            mgr.redis.set(
+                mgr._session_key(sid),
+                json.dumps(record),
+                ex=mgr.session_ttl_seconds,
+            )
+            return
+    sid = mgr.create_session(
+        user_info=user_info,
+        token_cache=cache,
+        return_to=st.session_state.get("_post_login_return_to"),
+    )
+    st.session_state["_dd_msal_session_id"] = sid
+
+
+def get_msal_app():
+    """Build a per-session MSAL ConfidentialClientApplication via RedisMSALSessionManager."""
+    mgr = get_session_manager()
+    cache = _load_session_token_cache()
+    return mgr._build_msal_app(cache)
+
+
+def _clear_msal_app_cache() -> None:
+    sid = st.session_state.pop("_dd_msal_session_id", None)
+    if isinstance(sid, str) and sid:
+        get_session_manager().delete_session(sid)
+    st.session_state.pop("_msal_token_cache", None)
+
+
+get_msal_app.clear = _clear_msal_app_cache
 
 
 def _clear_auth_session() -> None:
@@ -102,10 +192,13 @@ def _clear_auth_session() -> None:
     if user_oid:
         from src.auth_graph import clear_groups_cache  # noqa: PLC0415
         clear_groups_cache(user_oid)
+    sid = st.session_state.pop("_dd_msal_session_id", None)
+    if isinstance(sid, str) and sid:
+        get_session_manager().delete_session(sid)
     for key in ("auth_token", "token_expires_at", "authenticated",
                 "user_groups", "user_name", "user_email", "user_oid",
                 "home_account_id", "_msal_token_cache", "_groups_overage",
-                "_post_login_query_params",
+                "_post_login_query_params", "_post_login_return_to",
                 "oauth_state", "oauth_nonce", "_prefs_loaded", "_platform_browser_session"):
         st.session_state.pop(key, None)
 
@@ -389,26 +482,52 @@ def _validate_id_token_claims(claims: dict, expected_nonce: Optional[str]) -> bo
 
 
 def _capture_deep_link_params(query_params) -> None:
-    """Preserve deep-link query params (e.g. tab, table) across OIDC login redirect."""
+    """Preserve and sanitize deep-link query params (e.g. tab, table) across OIDC login redirect."""
     saved: dict[str, str] = {}
     for key in ("tab", "table", "q"):
         try:
             val = query_params.get(key)
         except Exception:
             val = None
-        if isinstance(val, str) and val:
+        if isinstance(val, str) and val and sanitize_return_to(f"/?{key}={val}") != "/":
             saved[key] = val
-    if saved:
-        st.session_state["_post_login_query_params"] = saved
+    if not saved:
+        return
+    candidate = f"/?{urlencode(saved)}"
+    safe_return_to = sanitize_return_to(candidate)
+    if safe_return_to == "/" and candidate != "/":
+        return
+    st.session_state["_post_login_return_to"] = safe_return_to
+    parsed = urlsplit(safe_return_to)
+    restored = {
+        k: vals[0]
+        for k, vals in parse_qs(parsed.query, keep_blank_values=False).items()
+        if k in ("tab", "table", "q") and vals
+    }
+    if restored:
+        st.session_state["_post_login_query_params"] = restored
 
 
 def _restore_deep_link_params() -> None:
-    """Restore preserved deep-link query params after OIDC callback."""
+    """Restore sanitized preserved deep-link query params after OIDC callback."""
+    raw_return_to = st.session_state.pop("_post_login_return_to", None)
     saved = st.session_state.pop("_post_login_query_params", None)
+    if isinstance(raw_return_to, str) and raw_return_to:
+        safe_return_to = sanitize_return_to(raw_return_to)
+        parsed = urlsplit(safe_return_to)
+        for key, vals in parse_qs(parsed.query, keep_blank_values=False).items():
+            if key in ("tab", "table", "q") and vals:
+                st.query_params[key] = vals[0]
+        return
     if isinstance(saved, dict):
-        for key, val in saved.items():
-            if isinstance(val, str) and val:
-                st.query_params[key] = val
+        clean = {k: v for k, v in saved.items() if isinstance(v, str) and v}
+        if not clean:
+            return
+        safe_return_to = sanitize_return_to(f"/?{urlencode(clean)}")
+        parsed = urlsplit(safe_return_to)
+        for key, vals in parse_qs(parsed.query, keep_blank_values=False).items():
+            if key in ("tab", "table", "q") and vals:
+                st.query_params[key] = vals[0]
 
 
 def _check_shared_browser_auth(auth) -> None:
@@ -416,7 +535,8 @@ def _check_shared_browser_auth(auth) -> None:
     session = auth.manager.get_session(session_id)
     if not session:
         _clear_auth_session()
-        return_to = "/" + (f"?{urlencode(st.query_params.to_dict())}" if st.query_params else "")
+        raw_qp = st.query_params.to_dict() if st.query_params else {}
+        return_to = sanitize_return_to("/" + (f"?{urlencode(raw_qp)}" if raw_qp else ""))
         render_signin_page(auth_url=f"/api/v1/auth/login?{urlencode({'return_to': return_to})}")
         st.stop()
         return

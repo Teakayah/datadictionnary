@@ -93,9 +93,10 @@
         <h1>ADR 004 — Sidecar sync worker</h1>
       </section>
       <section class="section">
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-05-07
+<p><strong>Status:</strong> Amended by Common Platform Standard (<a href="adr-011-mutable-storage-ha-migration.html"><code>docs/adr-011-mutable-storage-ha-migration.md</code></a> & <code>data-platform-common</code> ADR-002)
+<strong>Date:</strong> 2026-05-07 (Amended 2026-12-01)
 <strong>Deciders:</strong> Platform team</p>
+<div class="callout ok"><strong>Note (Common Platform Standardization):</strong> Multi-replica deployments now use Redis write-behind overlays (<code>overlay:<table></code> + <code>stream:pending_sync</code>) and read-only DuckDB snapshots (<code>DUCKDB_READ_ONLY=true</code>) managed by the single-replica (<code>replicas: 1</code>) sync worker (<code>charts/data-dictionary/</code> wrapping <code>platform-app</code>), rather than shared writable DuckDB files or PostgreSQL.</div>
 <hr>
 </section>
 <section class="section" id="context">
@@ -179,7 +180,7 @@ status keys (<code>worker_heartbeat</code>, <code>dr_resync_status</code>) into
   <li>HTTP <code>GET :8765/healthz</code> returns 200 if a heartbeat was written within</li>
 </ul>  <code>HEALTHZ_TIMEOUT_S</code> (60s; module constant since the 2026-06 audit,
   formerly the <code>SYNC_HEALTHZ_TIMEOUT_S</code> env var), else 503 — used by the
-  k8s liveness probe.
+  Kubernetes liveness probe.
 <ul>
   <li>Stale-row recovery at the top of every cycle: rows in <code>'syncing'</code></li>
 </ul>  state with <code>last_attempt_at < now - STALE_ROW_TIMEOUT_S</code> (300s; module
@@ -272,11 +273,7 @@ mode if needed; for now the long-lived Deployment wins.</p>
   <li>Two Deployments to operate instead of one. Documented in</li>
 </ul>  <a href="runbook-sync-worker.html"><code>docs/runbooks/sync-worker.md</code></a>.
 <ul>
-  <li>DuckDB still has multiple writers (Streamlit pods + daemon). Today</li>
-</ul>  the OS file lock serialises them and write volume is low enough that
-  it doesn't matter. If write contention surfaces under load, migrate
-  <code>user_data</code> to PostgreSQL — tracked in TODO.md.
-<ul>
+  <li>DuckDB still has multiple writers in legacy local single-node mode. In standard multi-replica Kubernetes deployments, web/API pods open read-only DuckDB snapshots and write via Redis write-behind (<code>stream:pending_sync</code>), as documented in <a href="adr-011-mutable-storage-ha-migration.html"><code>docs/adr-011-mutable-storage-ha-migration.md</code></a>.</li>
   <li>The UI no longer shows "Active vs Idle mode" because the daemon</li>
 </ul>  doesn't track UI activity any more. We replaced that panel with
   "Worker heartbeat" + "Self-Healing (DR)" — more accurate, less

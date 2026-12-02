@@ -2,39 +2,80 @@
 # Deploy with:
 #   helm upgrade --install data-dictionary charts/data-dictionary \
 #     -f charts/data-dictionary/values-prod.yaml \
-#     --set image.tag=<release-tag>
+#     --set image.digest=sha256:<digest>
 
-storage:
+environment: production
+
+auth:
+  enableMockAuth: false
+
+replicas: 2
+
+app:
+  replicas: 2
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+
+api:
   enabled: true
-  # Set to a ReadWriteMany storage class available in your cluster (e.g. azurefile-csi, efs-sc).
+  replicas: 2
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 65
+
+syncWorker:
+  enabled: true
+  replicas: 1
+
+persistence:
+  enabled: true
+  accessMode: ReadWriteMany
+  size: 5Gi
   storageClassName: azurefile-csi
+  mountPath: /var/data/snapshots
 
-config:
-  environment: production
-  logLevel: INFO
-  redirectUri: https://datadictionary.internal/
-  allowedOrigins: https://datadictionary.internal
-  features:
-    enableMockAuth: false
-    demoData: false
-
-# Never store real credentials in Helm values — reference a Secret created by
-# External Secrets Operator / Key Vault CSI / Sealed Secrets.
-secrets:
-  create: false
-  existingSecret: dd-secrets
+redis:
+  enabled: true
+  urlSecret:
+    name: dd-secrets
+    key: REDIS_URL
+  tls:
+    enabled: true
+    existingSecret: dd-redis-tls
+  auth:
+    enabled: true
+    existingSecret: dd-secrets
+    existingSecretKey: REDIS_PASSWORD
+  persistence:
+    appendonly: true
+    size: 5Gi
 
 ingress:
   enabled: true
   host: datadictionary.internal
   exposeApi: true
+  stickySession:
+    enabled: true
+    cookieName: DD_AFFINITY
   tls:
     enabled: true
     secretName: dd-tls-cert
     clusterIssuer: letsencrypt-prod
 
-networkPolicies:
+networkPolicy:
   enabled: true
 
-resourceQuota:
-  enabled: true
+config:
+  LOG_LEVEL: INFO
+  AIRGAPPED_MODE: "true"
+  DEMO_DATA: "false"
+  DUCKDB_PATH: /var/data/snapshots/dictionary_cache.duckdb
+  DUCKDB_READ_ONLY: "true"
+  REDIRECT_URI: https://datadictionary.internal/
+  ALLOWED_ORIGINS: https://datadictionary.internal
+  REDIS_TLS_CA_FILE: /etc/redis/tls/ca.crt

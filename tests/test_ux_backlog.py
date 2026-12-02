@@ -338,7 +338,7 @@ def test_brand_profile_fetch_cache_and_fallback(monkeypatch):
     mock_resp.status_code = 200
     mock_resp.json.return_value = payload
 
-    with patch("src.ui.css.requests.get", return_value=mock_resp) as mock_get:
+    with patch("platform_ui.theme.httpx.Client.get", return_value=mock_resp) as mock_get:
         prof1 = get_active_brand_profile()
         prof2 = get_active_brand_profile()
     mock_get.assert_called_once()
@@ -349,7 +349,7 @@ def test_brand_profile_fetch_cache_and_fallback(monkeypatch):
 
     # Fallback when Portal is unreachable
     clear_brand_profile_cache()
-    with patch("src.ui.css.requests.get", side_effect=ConnectionError("down")):
+    with patch("platform_ui.theme.httpx.Client.get", side_effect=ConnectionError("down")):
         fallback = get_active_brand_profile()
     assert fallback["company_name"] == DEFAULT_BRAND_PROFILE["company_name"]
     assert fallback["light_tokens"]["accent"] == DEFAULT_BRAND_PROFILE["light_tokens"]["accent"]
@@ -382,7 +382,7 @@ def test_theme_mode_css_and_header_logo(monkeypatch):
         render_header(user_name="Alice", active_tab="search")
 
     clear_brand_profile_cache()
-    with patch("src.ui.css.requests.get", return_value=mock_resp):
+    with patch("platform_ui.theme.httpx.Client.get", return_value=mock_resp):
         at = AppTest.from_function(header_app).run()
         at.button(key="theme_btn_dark").click().run()
         assert at.session_state["theme_mode"] == "dark"

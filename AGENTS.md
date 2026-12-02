@@ -50,7 +50,7 @@ This is a **Python-native Business Data Dictionary** for Databricks Unity Catalo
 **`python -m src.sync.daemon` — Sidecar Sync Worker** (separate process)
 - Drains `user_data.pending_sync` to Databricks (`ALTER TABLE … COMMENT`, audit-log INSERT, etc.) and runs DR resync.
 - Stale-row recovery on every cycle (rows in `'syncing'` for >5 min flip back to `'pending'`).
-- HTTP `/healthz` on port 8765; k8s liveness probe goes red if heartbeat is stale (>60 s).
+- HTTP `/healthz` on port 8765; Helm liveness probe goes red if heartbeat is stale (>60 s).
 - Replaces the previous in-process daemon thread (`_start_sync_worker_thread`, removed in TODO #1). See `docs/adr/004-sidecar-sync-worker.md` and `docs/runbooks/sync-worker.md`.
 
 ### Security model

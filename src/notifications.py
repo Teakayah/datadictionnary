@@ -44,6 +44,31 @@ def get_unread_notifications(user_oid: str, limit: int = 20) -> list[dict]:
             for n in reversed(list(_demo_store().values()))
             if n["user_oid"] == user_oid and n["read_at"] is None
         ][:limit]
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = [
+                    r for r in rt.read_merged("notifications")
+                    if r.get("user_oid") == user_oid and not r.get("read_at")
+                ]
+                rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+                return [
+                    {
+                        "notification_id": r.get("notification_id"),
+                        "table_full_name": r.get("table_full_name"),
+                        "change_type": r.get("change_type"),
+                        "changed_by": r.get("changed_by"),
+                        "summary": r.get("summary"),
+                        "created_at": r.get("created_at"),
+                    }
+                    for r in rows[:limit]
+                ]
+        except Exception as exc:
+            log.warning("Could not list write-behind notifications for %s: %s", user_oid, exc)
+        return []
     try:
         from src.db.queries import get_db_connection
         conn = get_db_connection()
@@ -83,6 +108,22 @@ def mark_read(notification_id: str) -> None:
         if notification_id in store:
             store[notification_id]["read_at"] = _now()
         return
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                from platform_core.outbox import utc_now_iso
+
+                rows = rt.read_merged("notifications", pk_value=notification_id)
+                if rows:
+                    row = dict(rows[0])
+                    row["read_at"] = utc_now_iso()
+                    rt.upsert("notifications", row)
+        except Exception as exc:
+            log.warning("Could not mark write-behind notification %s read: %s", notification_id, exc)
+        return
     try:
         from src.db.duckdb_adapter import _db_write_lock
         from src.db.queries import _get_write_connection
@@ -103,6 +144,23 @@ def mark_all_read(user_oid: str) -> None:
         for n in _demo_store().values():
             if n["user_oid"] == user_oid and n["read_at"] is None:
                 n["read_at"] = now
+        return
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                from platform_core.outbox import utc_now_iso
+
+                now_iso = utc_now_iso()
+                for row in rt.read_merged("notifications"):
+                    if row.get("user_oid") == user_oid and not row.get("read_at"):
+                        updated = dict(row)
+                        updated["read_at"] = now_iso
+                        rt.upsert("notifications", updated, actor=user_oid)
+        except Exception as exc:
+            log.warning("Could not mark all write-behind notifications read for %s: %s", user_oid, exc)
         return
     try:
         from src.db.duckdb_adapter import _db_write_lock

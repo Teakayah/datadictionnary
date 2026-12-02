@@ -1,23 +1,25 @@
 # Runtime dependencies — pinned to compatible ranges so a clean install
 # next month boots the same app. Versions on the right are the last known good.
 
-streamlit>=1.50,<2                 # 1.56.0
+# Shared platform packages (from ../data-platform-common/packages/platform-{core,ui};
+# install with: pip install -c ../data-platform-common/constraints/platform-constraints.txt ../data-platform-common/packages/platform-core ../data-platform-common/packages/platform-ui)
+platform-core>=0.1.0,<1
+platform-ui>=0.1.0,<1
+
+streamlit>=1.50,<2                 # 1.58.0
 databricks-sql-connector>=4.2,<5   # 4.2.6
-databricks-sdk>=0.100,<1           # 0.105.0
-msal>=1.30,<2                      # 1.36.0
+databricks-sdk>=0.100,<1           # 0.116.0
+msal>=1.30,<2                      # 1.37.0
 pandas>=2.2,<3                     # 2.3.3
 numpy>=2.0,<3                      # 2.4.6 — imported directly in src/db/queries.py & discovery.py
-python-dotenv>=1.0,<2              # 1.2.2
-duckdb>=1.0,<2                     # 1.5.2
-streamlit-js-eval>=1.0,<2          # 1.0.0
-requests>=2.32,<3                  # 2.33.1 — used directly in src/pipelines.py
-streamlit-autorefresh>=1.0,<2          # 1.0.1 — used in src/ui/cards/pipelines.py for non-blocking UI refresh
+duckdb>=1.0,<2                     # 1.5.3
+PyYAML>=6.0,<7                     # 6.0.3 — environment and Helm config parsing
 
 # ── REST API + MCP server ─────────────────────────────────────────────────────
-fastapi>=0.115,<1                      # REST API framework
+fastapi>=0.115,<1                      # 0.136.3 — REST API framework
 pydantic>=2.0,<3                       # 2.13.4 — imported directly in src/api/models.py
-uvicorn[standard]>=0.30,<1             # ASGI server (start: uvicorn src.api.main:app)
+uvicorn[standard]>=0.30,<1             # 0.49.0 — ASGI server (start: uvicorn src.api.main:app)
 mcp>=1.9,<2.0                          # MCP Python SDK 1.x (includes mcp.server.fastmcp)
-redis>=5.0,<6                          # includes redis.asyncio for async cache
-python-jose[cryptography]>=3.3,<4      # Entra ID JWT validation (RS256)
-httpx>=0.27,<1                         # async HTTP for JWKS fetch + Graph API
+redis>=5.0,<6                          # 5.3.1 — mandatory operational layer & write-behind outbox
+PyJWT[crypto]>=2.13,<3                 # 2.13.0 — Entra ID RS256 JWT validation
+httpx>=0.27,<1                         # 0.28.1 — sync/async HTTP for JWKS, Graph API, & pipelines

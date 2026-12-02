@@ -1,0 +1,22 @@
+{{- if .Values.api.enabled }}
+{{- $vals := deepCopy .Values -}}
+{{- $port := int (default 8080 .Values.api.port) -}}
+{{- $workers := int (default 2 .Values.api.workers) -}}
+{{- $_ := set $vals "replicas" (default 2 .Values.api.replicas) -}}
+{{- $_ := set $vals "service" (dict "enabled" true "type" "ClusterIP" "port" $port "targetPort" $port) -}}
+{{- if .Values.api.hpa -}}
+{{- $_ := set $vals "hpa" .Values.api.hpa -}}
+{{- end -}}
+{{- $cfg := deepCopy (default (dict) .Values.config) -}}
+{{- $_ := set $cfg "DUCKDB_READ_ONLY" "true" -}}
+{{- $_ := set $vals "config" $cfg -}}
+{{- $cmd := list "uvicorn" "src.api.main:app" "--host" "0.0.0.0" "--port" (printf "%d" $port) "--workers" (printf "%d" $workers) -}}
+{{- $ctx := dict "Chart" .Chart "Release" .Release "Values" $vals "Capabilities" .Capabilities "Template" .Template "component" "api" "port" $port "command" $cmd "livenessPath" "/health/live" "readinessPath" "/health/ready" -}}
+{{- include "platform-app.deployment" $ctx }}
+---
+{{- include "platform-app.service" $ctx }}
+{{- if $vals.hpa.enabled }}
+---
+{{- include "platform-app.hpa" $ctx }}
+{{- end }}
+{{- end }}

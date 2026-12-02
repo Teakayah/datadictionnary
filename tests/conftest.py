@@ -17,8 +17,8 @@ being patched via patch("app.run_query").
 from __future__ import annotations
 
 import sys
+import httpx
 import pandas as pd
-import requests
 import os
 import pytest
 import streamlit as st
@@ -142,8 +142,8 @@ APP_URL = os.getenv("LOAD_TEST_HOST", "http://localhost:8501")
 
 def _server_is_up() -> bool:
     try:
-        return requests.get(f"{APP_URL}/_stcore/health", timeout=3).status_code == 200
-    except requests.ConnectionError:
+        return httpx.get(f"{APP_URL}/_stcore/health", timeout=3).status_code == 200
+    except httpx.HTTPError:
         return False
 
 @pytest.fixture(scope="session")

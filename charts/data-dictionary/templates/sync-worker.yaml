@@ -1,0 +1,5 @@
+{{- if .Values.syncWorker.enabled }}
+{{- $img := default .Values.image .Values.syncWorker.image -}}
+{{- $ctx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "sync-worker" "image" $img "command" (list "python" "-m" "src.sync.daemon") -}}
+{{- include "platform-app.deployment" $ctx }}
+{{- end }}

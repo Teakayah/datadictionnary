@@ -3,7 +3,7 @@
 This module owns all environment-variable reads and compile-time constants.
 No other module should call os.getenv() for these values — import from here.
 Only stdlib (os) is imported so this module is safe to import in the test
-environment where databricks, msal, and dotenv are stubbed.
+environment where databricks, msal, and platform_core may be stubbed.
 """
 from __future__ import annotations
 import os
@@ -27,33 +27,50 @@ SCHEMA_CACHE  = "dictionary_cache"
 MAX_BUSINESS_NAME_LEN = 255   # column business name — short label
 MAX_DEFINITION_LEN    = 2000  # column/table definition — paragraph-length
 
-# ── DuckDB local cache ────────────────────────────────────────────────────────
+# ── DuckDB local cache & RO snapshot paths ───────────────────────────────────
 DUCKDB_PATH = os.getenv("DUCKDB_PATH", "")
 # User data (comments, overrides, audit) lives in a separate persistent file
-# that is never swapped by the nightly sync job.
+# that is never swapped by the nightly sync job in single-node mode.
 _DEFAULT_USER_DATA_PATH = (
     DUCKDB_PATH.replace(".duckdb", "_user_data.duckdb")
     if ".duckdb" in DUCKDB_PATH
     else DUCKDB_PATH + "_user_data.duckdb"
 ) if DUCKDB_PATH else ""
 USER_DATA_PATH = os.getenv("DUCKDB_USER_DATA_PATH") or _DEFAULT_USER_DATA_PATH
+RO_DUCKDB_PATH = os.getenv("RO_DUCKDB_PATH", "") or os.getenv("DUCKDB_SNAPSHOT_PATH", "")
 
-# ── Mutable user_data storage backend (DuckDB vs PostgreSQL HA) ──────────────
+# ── Mutable user_data storage backend (DuckDB local vs Redis write-behind) ───
 USER_DATA_BACKEND = os.getenv("USER_DATA_BACKEND", "duckdb").strip().lower()
-POSTGRES_DSN = os.getenv("POSTGRES_DSN", "")
 
 
 def get_user_data_backend() -> str:
-    """Return the active mutable user_data backend ('duckdb' or 'postgres')."""
-    backend = os.getenv("USER_DATA_BACKEND", USER_DATA_BACKEND).strip().lower() or "duckdb"
-    if backend not in ("duckdb", "postgres"):
-        raise ValueError(f"Unsupported USER_DATA_BACKEND: {backend!r} (expected 'duckdb' or 'postgres')")
-    return backend
+    """Return the active mutable user_data backend ('duckdb' or 'redis')."""
+    raw = os.getenv("USER_DATA_BACKEND", USER_DATA_BACKEND).strip().lower()
+    if raw in ("redis", "write_behind", "write-behind"):
+        return "redis"
+    if not raw or raw == "duckdb":
+        if is_write_behind_enabled():
+            return "redis"
+        return "duckdb"
+    raise ValueError(
+        f"Unsupported USER_DATA_BACKEND: {raw!r} (expected 'duckdb' or 'redis')"
+    )
 
 
-def get_postgres_dsn() -> str:
-    """Return the PostgreSQL connection DSN from environment."""
-    return os.getenv("POSTGRES_DSN", POSTGRES_DSN).strip()
+def is_write_behind_enabled() -> bool:
+    """Return True when Redis write-behind + RO DuckDB snapshot mode is enabled."""
+    flag = os.getenv("WRITE_BEHIND_ENABLED", "").strip().lower()
+    if flag in ("0", "false", "no"):
+        return False
+    if flag in ("1", "true", "yes"):
+        return True
+    backend = os.getenv("USER_DATA_BACKEND", "").strip().lower()
+    if backend in ("redis", "write_behind", "write-behind"):
+        return True
+    read_only = os.getenv("DUCKDB_READ_ONLY", "").strip().lower() in ("1", "true", "yes")
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    return bool(read_only and redis_url)
+
 
 # ── Pipelines feature gate ───────────────────────────────────────────────────
 # Disabled by default: the Pipelines tab needs 3 service-principal credentials
@@ -97,6 +114,7 @@ BUSINESS_NAMES_COL_DEF_EN    = os.getenv("BUSINESS_NAMES_COL_DEF_EN", "field_def
 BUSINESS_NAMES_COL_DEF_FR    = os.getenv("BUSINESS_NAMES_COL_DEF_FR", "field_definition_fr")
 
 # ── API / MCP server ─────────────────────────────────────────────────────────
+
 
 def is_demo_mode() -> bool:
     """Return True if demo mode is enabled via environment variable."""

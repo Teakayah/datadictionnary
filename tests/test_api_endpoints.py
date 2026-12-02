@@ -256,9 +256,9 @@ async def test_mcp_auth_middleware_lifespan():
 
 @pytest.mark.anyio
 async def test_security_headers_middleware_lifespan():
-    from src.api.main import _SecurityHeadersMiddleware
+    from platform_core.middleware import SecurityHeadersMiddleware
     app_mock = AsyncMock()
-    middleware = _SecurityHeadersMiddleware(app_mock)
+    middleware = SecurityHeadersMiddleware(app_mock)
     send_mock = AsyncMock()
     await middleware({"type": "lifespan"}, None, send_mock)
     app_mock.assert_called_once()

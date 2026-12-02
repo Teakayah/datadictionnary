@@ -1,0 +1,11 @@
+# Optional extras for load testing, synthetic catalog generation, and slide/report exports.
+# Install with: pip install -c constraints.txt -r requirements-extras.txt
+
+# --- Load testing ---
+locust>=2.29
+
+# --- Test data generation ---
+faker>=26.0
+
+# --- Reporting ---
+python-pptx>=1.0

@@ -103,6 +103,29 @@ def get_business_name_change_log() -> pd.DataFrame:
                 "actor_email", "created_at",
             ])
         return pd.DataFrame(logs).sort_values("created_at", ascending=False).head(200)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            logs = [
+                {
+                    "event_id": r.get("event_id", ""),
+                    "object_name": r.get("object_name", ""),
+                    "old_value": r.get("old_value", ""),
+                    "new_value": r.get("new_value", ""),
+                    "actor_email": r.get("actor_email", ""),
+                    "created_at": r.get("created_at", ""),
+                }
+                for r in rt.read_merged("audit_log")
+                if r.get("event_type") == "business_name_change"
+            ]
+            if not logs:
+                return pd.DataFrame(columns=[
+                    "event_id", "object_name", "old_value", "new_value",
+                    "actor_email", "created_at",
+                ])
+            return pd.DataFrame(logs).sort_values("created_at", ascending=False).head(200)
     audit_tbl = (
         "user_data.audit_log"
         if _duckdb_available()
@@ -130,6 +153,28 @@ def get_comment_log() -> pd.DataFrame:
             ])
         df = pd.DataFrame(logs).rename(columns={"new_value": "comment_preview"})
         return df.sort_values("created_at", ascending=False).head(200)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            logs = [
+                {
+                    "event_id": r.get("event_id", ""),
+                    "object_name": r.get("object_name", ""),
+                    "comment_preview": r.get("new_value", ""),
+                    "actor_email": r.get("actor_email", ""),
+                    "created_at": r.get("created_at", ""),
+                }
+                for r in rt.read_merged("audit_log")
+                if r.get("event_type") in ("comment_added", "comment_reply")
+            ]
+            if not logs:
+                return pd.DataFrame(columns=[
+                    "event_id", "object_name", "comment_preview",
+                    "actor_email", "created_at",
+                ])
+            return pd.DataFrame(logs).sort_values("created_at", ascending=False).head(200)
     audit_tbl = (
         "user_data.audit_log"
         if _duckdb_available()
@@ -146,6 +191,20 @@ def get_comment_log() -> pd.DataFrame:
 
 def get_sync_queue_stats() -> dict:
     """Return counts of pending_sync items by status."""
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                return {
+                    "pending": int(rt.redis.xlen(rt.outbox.stream_name)),
+                    "processing": 0,
+                    "done": 0,
+                    "failed": int(rt.redis.xlen("stream:pending_sync:dlq")),
+                }
+        except Exception:
+            return {"pending": 0, "processing": 0, "done": 0, "failed": 0}
     if not _duckdb_available():
         return {}
     try:

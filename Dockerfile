@@ -12,8 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy and install Python dependencies into a prefix directory
 COPY requirements.txt constraints.txt ./
-RUN pip install --upgrade pip \
-    && pip install --prefix=/install --no-cache-dir -c constraints.txt -r requirements.txt
+RUN grep -vE '^(platform-core|platform-ui)\b' requirements.txt > /tmp/requirements-pypi.txt \
+    && pip install --upgrade pip \
+    && pip install --prefix=/install --no-cache-dir -c constraints.txt -r /tmp/requirements-pypi.txt \
+    && rm -f /tmp/requirements-pypi.txt
 
 
 # ─── Stage 2: final ──────────────────────────────────────────────────────────
@@ -56,9 +58,9 @@ RUN python -c "import duckdb; con = duckdb.connect(':memory:', config={'extensio
     && chmod -R a+rX /opt/duckdb_extensions
 
 # The same image is used for three workloads:
-#   - dd-app          (default CMD)              — Streamlit UI on 8501
-#   - dd-sync-worker  (CMD overridden by k8s)    — `python -m src.sync.daemon` on 8765
-#   - dd-api          (CMD overridden by k8s)    — uvicorn src.api.main:app on 8080
+#   - dd-app          (default CMD)                  — Streamlit UI on 8501
+#   - dd-sync-worker  (CMD overridden by Helm/Compose) — `python -m src.sync.daemon` on 8765
+#   - dd-api          (CMD overridden by Helm/Compose) — uvicorn src.api.main:app on 8080
 EXPOSE 8501 8765 8080
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
@@ -69,11 +71,13 @@ CMD ["streamlit", "run", "app.py", \
      "--server.address=0.0.0.0", \
      "--server.headless=true"]
 
-# Use this target for both the Streamlit UI and FastAPI callback.
+# Build with --target platform-auth --build-context platform_common=../data-platform-common.
 FROM final AS platform-auth
 USER root
 COPY --from=platform_common /packages/platform-core /tmp/platform-core
-RUN pip install --no-cache-dir /tmp/platform-core && rm -rf /tmp/platform-core
+COPY --from=platform_common /packages/platform-ui /tmp/platform-ui
+RUN pip install --no-cache-dir --no-deps /tmp/platform-core /tmp/platform-ui \
+    && rm -rf /tmp/platform-core /tmp/platform-ui
 USER appuser
 
 FROM final AS default

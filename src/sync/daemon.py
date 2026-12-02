@@ -31,11 +31,29 @@ from datetime import datetime, timezone; UTC = timezone.utc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from dotenv import load_dotenv
 import contextlib
 
+
+def _load_dotenv_if_present(dotenv_path: Path) -> None:
+    """Lightweight stdlib .env loader (avoids python-dotenv dependency)."""
+    if not dotenv_path.is_file():
+        return
+    try:
+        for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
 # Load .env BEFORE importing src.config so DUCKDB_PATH etc. resolve.
-load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env")
+_load_dotenv_if_present(Path(__file__).resolve().parent.parent.parent / ".env")
 
 log = logging.getLogger("sync_daemon")
 
@@ -168,13 +186,63 @@ def _silence_streamlit_warnings() -> None:
         logging.getLogger(name).setLevel(logging.ERROR)
 
 
+def _run_write_behind(once: bool = False, healthz_port: Optional[int] = None) -> int:
+    """Write-behind daemon loop using PlatformSyncWorker + RO DuckDB snapshots."""
+    global _last_heartbeat
+    from src.db.write_behind import _resolve_snapshot_path, get_write_behind_runtime
+    from src.sync.write_behind_worker import (
+        build_dictionary_sync_worker,
+        run_write_behind_cycle,
+    )
+
+    rt = get_write_behind_runtime()
+    worker = build_dictionary_sync_worker(runtime=rt)
+    snapshot_path = _resolve_snapshot_path() or None
+
+    if healthz_port:
+        _start_healthz(healthz_port)
+        log.info("Healthz listening on :%d", healthz_port)
+
+    cycle = 0
+    while not _stop_event.is_set():
+        cycle += 1
+        drained = 0
+        try:
+            rebuild = bool(snapshot_path) and (cycle == 1 or cycle % DR_RESYNC_EVERY_N == 0)
+            drain_res, _snap_res = run_write_behind_cycle(
+                worker,
+                snapshot_path=snapshot_path,
+                duckdb_manager=rt.snapshot if rt is not None else None,
+                rebuild_snapshot=rebuild,
+            )
+            drained = drain_res.acked
+            _last_heartbeat = time.time()
+            if drained:
+                log.info("Write-behind worker drained %d event(s).", drained)
+        except Exception as exc:
+            log.error("Write-behind daemon cycle error: %s", exc, exc_info=True)
+
+        if once:
+            break
+        sleep_s = POLL_ACTIVE_S if drained else POLL_IDLE_S
+        _stop_event.wait(sleep_s)
+
+    log.info("Write-behind daemon stopped after %d cycle(s).", cycle)
+    return 0
+
+
 def run(once: bool = False, healthz_port: Optional[int] = None) -> int:
     """Daemon entry point. Returns 0 on graceful shutdown."""
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
     _silence_streamlit_warnings()
-    # Import these AFTER load_dotenv so DUCKDB_PATH is resolved.
+    from src.db.write_behind import write_behind_active
+
+    if write_behind_active():
+        return _run_write_behind(once=once, healthz_port=healthz_port)
+
+    # Import these AFTER .env load so DUCKDB_PATH is resolved.
     from src.sync.daemon_db import DaemonConn
     from src.sync.dr_resync import run_dr_resync
     from src.sync.push import _process_sync_queue

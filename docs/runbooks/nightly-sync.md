@@ -8,8 +8,8 @@ run at least once before the app can show any catalog data.
 | -- | -- |
 | **Entry point** | `python scripts/sync_metadata.py` |
 | **Source** | `scripts/sync_metadata.py` |
-| **k8s manifest** | `k8s/cronjob.yaml` (`CronJob dd-sync`, daily at 03:00 UTC) |
-| **Output** | `DUCKDB_PATH` file (e.g. `/data/dict.duckdb`) |
+| **Helm chart** | `charts/data-dictionary/templates/cronjob.yaml` (`CronJob *-sync`, daily at 03:00 UTC) |
+| **Output** | `DUCKDB_PATH` RO snapshot file (e.g. `/var/data/snapshots/dictionary_cache.duckdb`) |
 | **Databricks target** | `data_governance.dictionary_cache` (tables/columns/permissions/embeddings) |
 
 ---
@@ -77,9 +77,9 @@ python scripts/generate_test_data.py --with-data  # + row data for Preview tab
 # Then set DUCKDB_PATH=data/test_data.duckdb in .env
 ```
 
-**Trigger an ad-hoc run in k8s:**
+**Trigger an ad-hoc run in Kubernetes:**
 ```bash
-kubectl -n data-dictionary create job --from=cronjob/dd-sync dd-sync-manual-$(date +%s)
+kubectl -n data-dictionary create job --from=cronjob/data-dictionary-sync dd-sync-manual-$(date +%s)
 kubectl -n data-dictionary logs -l job-name=dd-sync-manual-<id> -f
 ```
 
@@ -100,10 +100,10 @@ Sync complete. X tables, Y columns.
 Typical runtime: 5–30 minutes depending on catalog size and whether
 embeddings are enabled.
 
-In k8s, check the CronJob history:
+In Kubernetes, check the CronJob history:
 ```bash
-kubectl -n data-dictionary get jobs -l app=dd-sync
-kubectl -n data-dictionary logs job/dd-sync-<timestamp>
+kubectl -n data-dictionary get jobs -l app.kubernetes.io/component=sync-job
+kubectl -n data-dictionary logs job/data-dictionary-sync-<timestamp>
 ```
 
 ---
@@ -131,6 +131,6 @@ perspective** — it copies catalog metadata into DuckDB. It also calls
 `push_business_name_overrides()` to write user-authored column definitions
 back to Databricks, but this is a one-shot flush.
 
-The sidecar sync worker (`src/sync/daemon.py`, `k8s/deployment-sync-worker.yaml`)
-is the continuous write-back path — it drains `user_data.pending_sync`
+The sidecar sync worker (`src/sync/daemon.py`, `charts/data-dictionary/templates/sync-worker.yaml`)
+is the continuous write-back path — it drains pending mutations
 in real time as users make edits. See `docs/runbooks/sync-worker.md`.

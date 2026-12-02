@@ -16,7 +16,6 @@ import html as _html
 import logging
 
 import streamlit as st
-from streamlit_autorefresh import st_autorefresh
 from src.ui.cards._shared import _render_empty_state
 
 from src.auth import is_admin, is_pipeline_user
@@ -165,31 +164,9 @@ def _render_admin_pipelines_section():
                 _show_delete_pipeline_dialog(pl["pipeline_id"])
 
 
-def render_pipelines_page():
-    from src.config import pipelines_enabled
-    if not pipelines_enabled() or (not is_pipeline_user() and not is_admin()):
-        st.error(t("pipelines.access_denied"))
-        st.stop()
-
-    st.markdown(f'''
-    <div class="dd-search-hero">
-      <div class="dd-eyebrow">{t("pipelines.eyebrow")}</div>
-      <h1>{t("pipelines.hero_title")}</h1>
-      <p class="lead">{t("pipelines.hero_subtitle")}</p>
-    </div>
-    ''', unsafe_allow_html=True)
-
-    with st.expander(t("help.pipelines_expander")):
-        st.markdown(t("help.pipelines_content"))
-
-    pipelines = get_pipelines()
-    if not pipelines:
-        _render_empty_state("⚡", t("pipelines.no_pipelines"))
-        return
-
+def _render_pipelines_list(pipelines: list[dict], actor: str) -> bool:
+    """Render pipeline cards and return True when any pipeline run is active."""
     _any_active = False
-    actor = st.session_state.get("user_email", "user")
-
     active_runs = {pl["pipeline_id"]: get_active_run(pl["pipeline_id"]) for pl in pipelines}
 
     # Pre-poll statuses concurrently for active runs
@@ -235,12 +212,13 @@ def render_pipelines_page():
             )
 
             if run:
-                _any_active = True
                 result = polled_results[pid]
                 status   = result["status"]
                 progress = result["progress"] / 100.0
                 message  = result["message"]
                 is_term  = result["is_terminal"]
+                if not is_term:
+                    _any_active = True
                 st_color = _pipeline_status_color(status)
 
                 st.progress(progress, text="")
@@ -294,6 +272,44 @@ def render_pipelines_page():
 
             st.markdown("<div style='margin-bottom:16px'></div>", unsafe_allow_html=True)
 
-    # Auto-poll every 3 s while any run is active.
-    if _any_active:
-        st_autorefresh(interval=3000, limit=None, key="pl_autorefresh")
+    return _any_active
+
+
+@st.fragment(run_every=3)
+def _render_pipelines_polling_fragment(pipelines: list[dict], actor: str) -> None:
+    """Native Streamlit auto-refresh fragment while a pipeline run is active."""
+    was_active = st.session_state.get("_pl_polling_active", False)
+    still_active = _render_pipelines_list(pipelines, actor)
+    st.session_state["_pl_polling_active"] = still_active
+    if was_active and not still_active:
+        st.rerun()
+
+
+def render_pipelines_page():
+    from src.config import pipelines_enabled
+    if not pipelines_enabled() or (not is_pipeline_user() and not is_admin()):
+        st.error(t("pipelines.access_denied"))
+        st.stop()
+
+    st.markdown(f'''
+    <div class="dd-search-hero">
+      <div class="dd-eyebrow">{t("pipelines.eyebrow")}</div>
+      <h1>{t("pipelines.hero_title")}</h1>
+      <p class="lead">{t("pipelines.hero_subtitle")}</p>
+    </div>
+    ''', unsafe_allow_html=True)
+
+    with st.expander(t("help.pipelines_expander")):
+        st.markdown(t("help.pipelines_content"))
+
+    pipelines = get_pipelines()
+    if not pipelines:
+        _render_empty_state("⚡", t("pipelines.no_pipelines"))
+        return
+
+    actor = st.session_state.get("user_email", "user")
+    has_active = any(get_active_run(pl["pipeline_id"]) for pl in pipelines)
+    if has_active:
+        _render_pipelines_polling_fragment(pipelines, actor)
+    else:
+        _render_pipelines_list(pipelines, actor)

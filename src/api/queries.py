@@ -88,7 +88,29 @@ def get_authorized_tables(groups: tuple[str, ...]) -> pd.DataFrame:
         LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq ON m.full_name = dq.table_full_name
         WHERE (p.principal IN ({ph}) OR p.principal = 'SELECT_ALL_USERS')
     """  # nosec B608
-    return _base_run_query(sql, params)
+    df = _base_run_query(sql, params)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active() and df is not None and not df.empty:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            ovr = {
+                str(r.get("table_full_name")): r
+                for r in rt.read_merged("table_metadata_overrides")
+                if r.get("table_full_name")
+            }
+            if ovr:
+                df = df.copy()
+                for col_df, col_ovr in (("table_description", "description"), ("steward_email", "steward_email")):
+                    df[col_df] = df.apply(
+                        lambda row, cdf=col_df, cov=col_ovr: (
+                            ovr[row["full_name"]].get(cov)
+                            if row["full_name"] in ovr and ovr[row["full_name"]].get(cov) is not None
+                            else row[cdf]
+                        ),
+                        axis=1,
+                    )
+    return df
 
 
 def get_table_details(full_name: str, groups: tuple[str, ...]) -> pd.DataFrame | None:
@@ -118,7 +140,30 @@ def get_table_details(full_name: str, groups: tuple[str, ...]) -> pd.DataFrame |
         WHERE c.table_full_name = %(fn)s
         ORDER BY c.column_name
     """  # nosec B608
-    return _base_run_query(sql_cols, {"fn": full_name})
+    df = _base_run_query(sql_cols, {"fn": full_name})
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active() and df is not None and not df.empty:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            col_ovr_map = {
+                str(r.get("column_name")): r
+                for r in rt.read_merged("business_name_overrides")
+                if r.get("table_full_name") == full_name
+                and r.get("status", "published") == "published"
+            }
+            if col_ovr_map:
+                df = df.copy()
+                df["description"] = df.apply(
+                    lambda row: (
+                        col_ovr_map[row["column_name"]].get("definition")
+                        if row["column_name"] in col_ovr_map
+                        and col_ovr_map[row["column_name"]].get("definition") is not None
+                        else row["description"]
+                    ),
+                    axis=1,
+                )
+    return df
 
 
 def get_table_metadata(full_name: str, groups: tuple[str, ...]) -> dict | None:
@@ -147,11 +192,24 @@ def get_table_metadata(full_name: str, groups: tuple[str, ...]) -> dict | None:
         return None
 
     row = df.iloc[0]
+    description = row.get("description")
+    steward_email = row.get("steward_email")
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            ovrs = rt.read_merged("table_metadata_overrides", pk_value=full_name)
+            if ovrs:
+                if ovrs[0].get("description") is not None:
+                    description = ovrs[0]["description"]
+                if ovrs[0].get("steward_email") is not None:
+                    steward_email = ovrs[0]["steward_email"]
     schema_name = _clean_optional_str(row.get("schema_name"))
     domain = _clean_optional_str(row.get("domain")) or (schema_name.title() if schema_name else None)
     return {
-        "description": _clean_optional_str(row.get("description")),
-        "steward_email": _clean_optional_str(row.get("steward_email")),
+        "description": _clean_optional_str(description),
+        "steward_email": _clean_optional_str(steward_email),
         "domain": domain,
         "dq_score": _clean_optional_str(row.get("dq_score")),
         "dq_status": _clean_optional_str(row.get("dq_status")),
@@ -218,7 +276,30 @@ def search_metadata(query: str, groups: tuple[str, ...]) -> pd.DataFrame:
 
         LIMIT 50
     """  # nosec B608
-    return _base_run_query(sql, params)
+    df = _base_run_query(sql, params)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active() and df is not None and not df.empty:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            tbl_ovr_map = {
+                str(r.get("table_full_name")): r
+                for r in rt.read_merged("table_metadata_overrides")
+                if r.get("table_full_name")
+            }
+            if tbl_ovr_map:
+                df = df.copy()
+                mask = df["match_type"] == "Table"
+                df.loc[mask, "description"] = df.loc[mask].apply(
+                    lambda row: (
+                        tbl_ovr_map[row["full_name"]].get("description")
+                        if row["full_name"] in tbl_ovr_map
+                        and tbl_ovr_map[row["full_name"]].get("description") is not None
+                        else row["description"]
+                    ),
+                    axis=1,
+                )
+    return df
 
 
 def get_lineage(

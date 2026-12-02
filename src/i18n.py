@@ -1,26 +1,38 @@
 """Internationalisation (i18n) for the Data Dictionary.
 
+Delegates locale catalog loading, parity assertions, and ``en-CA`` / ``fr-CA``
+number/date formatting utilities to ``platform_ui.i18n`` while keeping all
+existing Dictionary exports and signatures intact.
+
 Public API:
     LOCALES       — dict of all loaded locale data, keyed by language code
     get_locale()  — detect preferred language from browser Accept-Language header
     t(key, **kw)  — look up a dotted i18n key in the active locale
     set_locale()  — persist a locale choice into session state
-
-Dependencies: os, json, streamlit (no databricks/msal imports — safe in tests).
 """
 from __future__ import annotations
 
-
 import json as _json
 import os
+from pathlib import Path
 import streamlit as st
+
+from platform_ui.i18n import (
+    DEFAULT_LOCALE,
+    LocaleCatalog,
+    SUPPORTED_LOCALES,
+    assert_locale_parity,
+    format_date_locale,
+    format_number_locale,
+)
+
+_LOCALE_DIR = Path(__file__).resolve().parent.parent / "locale"
 
 
 def _load_locales() -> dict:
-    # Resolve relative to this file's parent's parent (the repo root locale/ dir).
     base = os.path.join(os.path.dirname(__file__), "..", "locale")
     result: dict = {}
-    for lang in ("en", "fr"):
+    for lang in SUPPORTED_LOCALES:
         try:
             with open(os.path.join(base, f"{lang}.json"), encoding="utf-8") as f:
                 result[lang] = _json.load(f)
@@ -32,6 +44,7 @@ def _load_locales() -> dict:
 # Loaded once per process start — no caching decorator so restarts always
 # pick up locale file changes without needing a cache-clear.
 LOCALES: dict = _load_locales()
+_CATALOG: LocaleCatalog = LocaleCatalog(_LOCALE_DIR)
 
 
 def _lookup(d: dict, parts: list) -> str | None:
@@ -45,23 +58,19 @@ def _lookup(d: dict, parts: list) -> str | None:
 
 
 def get_locale() -> str:
-    """Detect preferred locale from the browser Accept-Language header.
-
-    Returns:
-        str: The detected language code ('en' or 'fr'), defaulting to 'en' if detection fails.
-    """
+    """Detect preferred locale from the browser Accept-Language header."""
     try:
-        header = st.context.headers.get("Accept-Language", "en")
+        header = st.context.headers.get("Accept-Language", DEFAULT_LOCALE)
         primary = header.split(",")[0].split(";")[0].split("-")[0].strip().lower()
-        return "fr" if primary == "fr" else "en"
+        return "fr" if primary == "fr" else DEFAULT_LOCALE
     except Exception:
-        return "en"
+        return DEFAULT_LOCALE
 
 
 def get_current_locale() -> str:
     """Get the current active locale from session state, defaulting to English."""
     _ensure_locale()
-    return st.session_state.get("locale", "en")
+    return st.session_state.get("locale", DEFAULT_LOCALE)
 
 
 def _ensure_locale() -> None:
@@ -70,48 +79,21 @@ def _ensure_locale() -> None:
 
 
 def format_number(val: float) -> str:
-    """Format a number according to the active locale.
-
-    Args:
-        val (int | float): The number to format.
-
-    Returns:
-        str: The localized number string with appropriate decimal and thousand separators.
-    """
+    """Format a number according to the active locale via ``platform_ui.i18n``."""
     lang = get_current_locale()
+    decimals = None if isinstance(val, (int, float)) else 2
+    return format_number_locale(val, locale=lang, decimals=decimals)
 
-    # Very basic locale-aware formatting using standard python string formatting
-    if lang == "fr":
-        # French uses non-breaking space as thousand separator and comma as decimal
-        if isinstance(val, int):
-            return f"{val:,}".replace(",", "\xa0")
-        else:
-            return f"{val:,.2f}".replace(",", "\xa0").replace(".", ",")
-    else:
-        # Default/English uses comma as thousand separator and dot as decimal
-        if isinstance(val, int):
-            return f"{val:,}"
-        else:
-            return f"{val:,.2f}"
 
 def format_date(dt, format_type="long") -> str:
-    """Format a datetime object according to the active locale.
-
-    Args:
-        dt: The datetime object, ISO string, or object to format.
-        format_type (str, optional): The format style ('long' or 'short'). Defaults to "long".
-
-    Returns:
-        str: The localized formatted date string.
-    """
+    """Format a datetime object according to the active locale."""
     if not dt:
         return ""
 
     if isinstance(dt, str):
         from datetime import datetime
         try:
-            # Try to parse ISO string
-            dt = datetime.fromisoformat(dt.replace('Z', '+00:00'))
+            dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
         except ValueError:
             return dt
 
@@ -119,37 +101,26 @@ def format_date(dt, format_type="long") -> str:
         return str(dt)
 
     _ensure_locale()
+    lang = get_current_locale()
 
-    # 🌍 Globe: Extract hardcoded strftime which breaks localization
     month_key = str(dt.month)
     month_name = t(f"date.months.{month_key}")
+    if month_name == f"date.months.{month_key}":
+        return format_date_locale(dt, locale=lang)
 
     if format_type == "short":
         return t("date.short", day=f"{dt.day:02d}", month=month_name)
-    else:
-        time_str = dt.strftime(t("date.time_format"))
-        return t("date.long", day=f"{dt.day:02d}", month=month_name, year=dt.year, time=time_str)
+    time_str = dt.strftime(t("date.time_format"))
+    return t("date.long", day=f"{dt.day:02d}", month=month_name, year=dt.year, time=time_str)
 
 
 def t(key: str, **kwargs) -> str:
-    """Look up a dotted key (e.g. 'nav.search') in the active locale.
-
-    Falls back to English if the key is missing in the active locale.
-    Supports str.format() style placeholders: t('search.results_count', count=5).
-
-    Args:
-        key (str): The dotted translation key.
-        **kwargs: Variables for string interpolation and pluralization support (via 'count' or 'n').
-
-    Returns:
-        str: The translated and formatted string.
-    """
+    """Look up a dotted key (e.g. 'nav.search') in the active locale."""
     lang = get_current_locale()
 
     # Pluralization support
-    count_vars = ["count", "n"]
     count_val = None
-    for cv in count_vars:
+    for cv in ("count", "n"):
         if cv in kwargs and isinstance(kwargs[cv], (int, float)):
             count_val = kwargs[cv]
             break
@@ -158,7 +129,7 @@ def t(key: str, **kwargs) -> str:
         suffix = "zero" if count_val == 0 else "one" if count_val == 1 else "other"
         plural_key = f"{key}_{suffix}"
         parts = plural_key.split(".")
-        val = _lookup(LOCALES.get(lang, {}), parts) or _lookup(LOCALES.get("en", {}), parts)
+        val = _lookup(LOCALES.get(lang, {}), parts) or _lookup(LOCALES.get(DEFAULT_LOCALE, {}), parts)
         if val is not None:
             try:
                 return val.format(**kwargs)
@@ -166,7 +137,7 @@ def t(key: str, **kwargs) -> str:
                 pass
 
     parts = key.split(".")
-    val = _lookup(LOCALES.get(lang, {}), parts) or _lookup(LOCALES.get("en", {}), parts) or key
+    val = _lookup(LOCALES.get(lang, {}), parts) or _lookup(LOCALES.get(DEFAULT_LOCALE, {}), parts) or key
     try:
         return val.format(**kwargs) if kwargs else val
     except (KeyError, IndexError):
@@ -174,12 +145,22 @@ def t(key: str, **kwargs) -> str:
 
 
 def set_locale(lang: str) -> None:
-    """Persist locale choice; button click already triggers the rerun.
-
-    Args:
-        lang (str): The language code to persist ('en' or 'fr').
-
-    Returns:
-        None
-    """
+    """Persist locale choice; button click already triggers the rerun."""
     st.session_state["locale"] = lang
+
+
+__all__ = [
+    "DEFAULT_LOCALE",
+    "LOCALES",
+    "LocaleCatalog",
+    "SUPPORTED_LOCALES",
+    "assert_locale_parity",
+    "format_date",
+    "format_date_locale",
+    "format_number",
+    "format_number_locale",
+    "get_current_locale",
+    "get_locale",
+    "set_locale",
+    "t",
+]

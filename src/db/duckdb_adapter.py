@@ -459,8 +459,9 @@ def _run_duckdb_query(query, params=None):
 
 
 def get_user_data_adapter():
-    """Return the configured user_data adapter ('postgres' or 'duckdb')."""
-    from src.db.postgres_adapter import get_postgres_adapter, is_postgres_backend
-    if is_postgres_backend():
-        return get_postgres_adapter()
+    """Return the configured user_data adapter (write-behind runtime or DuckDB)."""
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        return get_write_behind_runtime()
     return _DuckDBConn(DUCKDB_PATH)

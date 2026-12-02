@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Permission-filtered, search-first business data dictionary for Databricks Unity Catalog."
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.12"
 
 [tool.ruff]
 target-version = "py311"

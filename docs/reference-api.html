@@ -311,9 +311,9 @@ the API for JWKS discovery and audience validation.
 SHA-256 hash of the query arguments and the caller's group set.</p>
 <p>If <code>REDIS_URL</code> is unset or Redis is unreachable, the API continues to work
 without caching — every request hits the database directly.</p>
-<p>To deploy Redis in Kubernetes, apply the bundled manifests:</p>
-<pre><code class="language-bash">kubectl apply -f k8s/deployment-redis.yaml -f k8s/service-redis.yaml -f k8s/pvc-redis.yaml</code></pre>
-<p>Then set <code>REDIS_URL=redis://dd-redis:6379</code> in <code>k8s/configmap.yaml</code>.</p>
+<p>To deploy Redis in Kubernetes, enable it in <code>charts/data-dictionary/values.yaml</code> (enforced with <code>--requirepass</code>, AOF persistence, and TLS in production via <code>platform-app</code>):</p>
+<pre><code class="language-bash">helm upgrade --install data-dictionary charts/data-dictionary -f charts/data-dictionary/values-prod.yaml</code></pre>
+<p>The chart sets <code>REDIS_URL=rediss://<release>-redis:6379</code> (or <code>redis://</code> when TLS is disabled in dev) and injects <code>REDIS_PASSWORD</code> from the configured Kubernetes Secret.</p>
 </section>
       <footer class="site-footer">
         <p>Data Dictionary · Documented by Data Engineering</p>

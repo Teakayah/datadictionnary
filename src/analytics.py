@@ -31,7 +31,8 @@ class SearchEvent:
 def _use_demo_backend() -> bool:
     from src.config import is_demo_mode
     from src.db.duckdb_adapter import _duckdb_available
-    return is_demo_mode() or not _duckdb_available()
+    from src.db.write_behind import write_behind_active
+    return is_demo_mode() or (not _duckdb_available() and not write_behind_active())
 
 
 def _analytics_conn():
@@ -64,6 +65,29 @@ def track_search(event: SearchEvent) -> None:
             "timestamp": event.timestamp
         })
         return
+    from src.db.write_behind import (
+        get_write_behind_runtime,
+        normalize_timestamp_value,
+        write_behind_active,
+    )
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rt.upsert(
+                    "search_analytics",
+                    {
+                        "query": event.query,
+                        "results_count": event.results_count,
+                        "user_email": event.user_email,
+                        "timestamp": normalize_timestamp_value(event.timestamp),
+                    },
+                    actor=event.user_email,
+                )
+        except Exception as exc:
+            logging.warning("Write-behind analytics tracking failed: %s", exc)
+        return
     # ⚡ Bolt: Offload DuckDB analytics insert to a background thread to prevent disk I/O from blocking the main Streamlit render thread.
     def _write_db():
         try:
@@ -91,6 +115,22 @@ def get_zero_result_searches(limit: int = 50) -> List[dict]:
         data = st.session_state.get("demo_analytics", [])
         zeros = [d for d in data if d["results_count"] == 0]
         return sorted(zeros, key=lambda x: x["timestamp"], reverse=True)[:limit]
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is None:
+            return []
+        zeros = [
+            {
+                "query": r.get("query", ""),
+                "user_email": r.get("user_email", ""),
+                "timestamp": r.get("timestamp"),
+            }
+            for r in rt.read_merged("search_analytics")
+            if int(r.get("results_count") or 0) == 0
+        ]
+        return sorted(zeros, key=lambda x: str(x.get("timestamp") or ""), reverse=True)[:limit]
     with _analytics_conn() as conn:
         if not conn.open:
             return []
@@ -145,6 +185,39 @@ def get_zero_result_alerts(days: int = 7) -> List[dict]:
     """Retrieve search terms returning zero results for more than N days."""
     if _use_demo_backend():
         return _get_demo_zero_result_alerts(days)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is None:
+            return []
+        zeros = [
+            r for r in rt.read_merged("search_analytics")
+            if int(r.get("results_count") or 0) == 0
+        ]
+        groups: dict[str, list[datetime]] = {}
+        for z in zeros:
+            q = str(z.get("query") or "")
+            ts = z.get("timestamp")
+            if isinstance(ts, str):
+                ts = datetime.fromisoformat(ts)
+            if isinstance(ts, datetime) and ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if isinstance(ts, datetime):
+                groups.setdefault(q, []).append(ts)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        alerts = []
+        for q, times in groups.items():
+            first_seen = min(times)
+            last_seen = max(times)
+            if first_seen < cutoff:
+                alerts.append({
+                    "query": q,
+                    "search_count": len(times),
+                    "first_seen": first_seen,
+                    "last_seen": last_seen,
+                })
+        return sorted(alerts, key=lambda x: x["last_seen"], reverse=True)
     with _analytics_conn() as conn:
         if not conn.open:
             return []

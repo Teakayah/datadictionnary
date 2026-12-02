@@ -352,7 +352,29 @@ def get_authorized_tables(groups):
         WHERE (p.principal IN ({group_placeholders}) OR p.principal = 'SELECT_ALL_USERS')
     """
     )  # nosec B608
-    return run_query(sql_query, params)
+    df = run_query(sql_query, params)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active() and df is not None and not df.empty:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            ovr_by_fn = {
+                str(r.get("table_full_name")): r
+                for r in rt.read_merged("table_metadata_overrides")
+                if r.get("table_full_name")
+            }
+            if ovr_by_fn:
+                df = df.copy()
+                df["table_description"] = df.apply(
+                    lambda row: (
+                        ovr_by_fn[row["full_name"]].get("description")
+                        if row["full_name"] in ovr_by_fn
+                        and ovr_by_fn[row["full_name"]].get("description") is not None
+                        else row["table_description"]
+                    ),
+                    axis=1,
+                )
+    return df
 
 
 def _visible_catalog_tables(groups: tuple[str, ...]) -> tuple[str, dict]:

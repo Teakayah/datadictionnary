@@ -1,37 +1,31 @@
 from __future__ import annotations
 """Process-local user_data connection for the sidecar sync daemon.
 
-Supports both the default DuckDB backend (in-memory connection with read-only
-catalog cache and read-write user_data file ATTACHed) and the multi-replica HA
-PostgreSQL backend (``USER_DATA_BACKEND=postgres`` via ``PostgresUserDataAdapter``).
+Supports the local DuckDB backend (in-memory connection with read-only
+catalog cache and read-write user_data file ATTACHed). Multi-replica HA
+deployments use Redis Write-Behind + RO DuckDB Snapshots via
+``src/sync/write_behind_worker.py``.
 """
 
 import contextlib
 import logging
 import os
 from pathlib import Path
-from typing import Optional, Self
+from typing import Self
 
 import duckdb
 
 from src.config import CATALOG_CACHE, DUCKDB_PATH, USER_DATA_PATH
 from src.db.duckdb_adapter import _DuckDBCursor, _initialize_schema
-from src.db.postgres_adapter import get_postgres_adapter, is_postgres_backend
 
 log = logging.getLogger(__name__)
 
 
 class DaemonConn:
-    """Connection-like wrapper for the sidecar sync daemon (DuckDB or PostgreSQL)."""
+    """Connection-like wrapper for the sidecar sync daemon (DuckDB)."""
 
     def __init__(self) -> None:
         self._con = None
-        self._pg_adapter = None
-
-        if is_postgres_backend():
-            self._pg_adapter = get_postgres_adapter()
-            log.info("Sync daemon using PostgreSQL user_data backend.")
-            return
 
         if not USER_DATA_PATH:
             raise RuntimeError(
@@ -60,24 +54,15 @@ class DaemonConn:
         _initialize_schema(self._con)
 
     def cursor(self):
-        if self._pg_adapter is not None:
-            return self._pg_adapter.cursor()
         return _DuckDBCursor(self._con)
 
     def execute(self, sql: str, params=None):
-        if self._pg_adapter is not None:
-            return self._pg_adapter.execute(sql, params)
         cur = _DuckDBCursor(self._con)
         cur.execute(sql, params)
         return cur
 
     def claim_pending_sync_batch(self, batch_size: int = 25, max_attempts: int = 3) -> list[tuple]:
-        """Claim a batch of pending sync rows; uses SKIP LOCKED on PostgreSQL."""
-        if self._pg_adapter is not None:
-            return self._pg_adapter.claim_pending_sync_batch(
-                batch_size=batch_size,
-                max_attempts=max_attempts,
-            )
+        """Fetch a batch of pending sync rows ordered by priority."""
         with self.cursor() as cursor:
             priority_sql = """
                 CASE
@@ -96,8 +81,6 @@ class DaemonConn:
             return cursor.fetchall()
 
     def close(self) -> None:
-        if self._pg_adapter is not None:
-            self._pg_adapter.close()
         if self._con is not None:
             with contextlib.suppress(Exception):
                 self._con.close()
@@ -111,10 +94,8 @@ class DaemonConn:
 
     @property
     def _claims_sync_atomically(self) -> bool:
-        return self._pg_adapter is not None
+        return False
 
     @property
     def open(self) -> bool:
-        if self._pg_adapter is not None:
-            return self._pg_adapter.open
         return self._con is not None

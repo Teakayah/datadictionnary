@@ -39,6 +39,11 @@ from src.db.duckdb_adapter import (
     _duckdb_available,
     _get_shared_duckdb_connection,
 )
+from src.db.write_behind import (
+    composite_pk,
+    get_write_behind_runtime,
+    write_behind_active,
+)
 from src.db.queries import (
     _get_write_connection,
     get_authorized_table_names,
@@ -90,6 +95,20 @@ def _append_audit_event(event: dict) -> None:
             **event,
             "created_at": pd.Timestamp.now(),
         })
+        return
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                from platform_core.outbox import utc_now_iso
+
+                rt.upsert(
+                    "audit_log",
+                    {**event, "created_at": utc_now_iso()},
+                    actor=str(event.get("actor_email") or ""),
+                )
+        except Exception as exc:
+            log.warning("Audit write-behind failed for %s: %s", event.get("event_id"), exc)
         return
     try:
         conn = _get_write_connection()
@@ -150,7 +169,7 @@ def log_audit_event(
         "new_value":   new_value,
     }
     _append_audit_event(event)
-    if not is_demo_mode():
+    if not is_demo_mode() and not write_behind_active():
         enqueue_sync("AUDIT", None, event, actor_email)
 
 
@@ -200,7 +219,26 @@ def save_table_metadata(
 
     user_name = st.session_state.get("user_name", "unknown")
 
-    if _duckdb_available():
+    if write_behind_active() and not is_demo_mode():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            from platform_core.outbox import utc_now_iso
+
+            existing_rows = rt.read_merged("table_metadata_overrides", pk_value=table_full_name)
+            existing = existing_rows[0] if existing_rows else {}
+            merged_row = {
+                "table_full_name": table_full_name,
+                "description": description if description is not None else existing.get("description"),
+                "steward_email": steward_email if steward_email is not None else existing.get("steward_email"),
+                "updated_by": user_name,
+                "updated_at": utc_now_iso(),
+            }
+            rt.upsert("table_metadata_overrides", merged_row, actor=user_name)
+            if description is not None:
+                log_audit_event("table_description_change", "TABLE", table_full_name, "N/A", description)
+            if steward_email is not None:
+                log_audit_event("table_steward_change", "TABLE", table_full_name, "N/A", steward_email)
+    elif _duckdb_available():
         conn = _get_write_connection()
         with conn.cursor() as cursor:
             cursor.execute_write(
@@ -258,6 +296,25 @@ def get_column_overrides(table_full_name: str) -> dict:
             for col, data in st.session_state.get(_DEMO_BN_KEY, {}).get(table_full_name, {}).items()
             if data.get("status", "published") == "published"
         }
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("business_name_overrides")
+                return {
+                    str(r.get("column_name", "")): {
+                        "business_name": str(r.get("business_name", "") or ""),
+                        "definition": str(r.get("definition", "") or ""),
+                        "edited_by": str(r.get("edited_by", "") or ""),
+                        "edited_at": str(r.get("edited_at", "") or ""),
+                    }
+                    for r in rows
+                    if r.get("table_full_name") == table_full_name
+                    and r.get("status", "published") == "published"
+                }
+        except Exception as exc:
+            log.warning("Could not fetch write-behind column overrides for %s: %s", table_full_name, exc)
+        return {}
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
@@ -314,6 +371,26 @@ def _upsert_column_override_demo(override: ColumnOverride) -> None:
         pending_store.pop(key, None)
 
 def _upsert_column_override_db(override: ColumnOverride) -> None:
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            from platform_core.outbox import utc_now_iso
+
+            rt.upsert(
+                "business_name_overrides",
+                {
+                    "id": composite_pk(override.table_full_name, override.column_name),
+                    "table_full_name": override.table_full_name,
+                    "column_name": override.column_name,
+                    "business_name": override.business_name,
+                    "definition": override.definition,
+                    "edited_by": override.edited_by,
+                    "edited_at": utc_now_iso(),
+                    "status": override.status,
+                },
+                actor=override.edited_by,
+            )
+        return
     conn = _get_write_connection()
     with conn.cursor() as cursor:
         cursor.execute_write(
@@ -353,6 +430,27 @@ def list_pending_business_names() -> list:
     """Return all column overrides awaiting admin approval."""
     if is_demo_mode():
         return list(st.session_state.get(_DEMO_BN_PENDING_KEY, {}).values())
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = [
+                    {
+                        "table_full_name": r.get("table_full_name", ""),
+                        "column_name": r.get("column_name", ""),
+                        "business_name": r.get("business_name", ""),
+                        "definition": r.get("definition", ""),
+                        "edited_by": r.get("edited_by", ""),
+                        "edited_at": r.get("edited_at", ""),
+                    }
+                    for r in rt.read_merged("business_name_overrides")
+                    if r.get("status") == "pending_approval"
+                ]
+                rows.sort(key=lambda r: str(r.get("edited_at") or ""), reverse=True)
+                return rows
+        except Exception as exc:
+            log.warning("Could not fetch write-behind pending overrides: %s", exc)
+        return []
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
@@ -378,6 +476,16 @@ def _approve_column_override(table_full_name: str, column_name: str) -> None:
             pending_store = st.session_state.get(_DEMO_BN_PENDING_KEY, {})
             pending_store.pop((table_full_name, column_name), None)
         return
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            pk = composite_pk(table_full_name, column_name)
+            rows = rt.read_merged("business_name_overrides", pk_value=pk)
+            if rows:
+                row = dict(rows[0])
+                row["status"] = "published"
+                rt.upsert("business_name_overrides", row)
+        return
     conn = _get_write_connection()
     with conn.cursor() as cursor:
         cursor.execute_write(
@@ -393,6 +501,14 @@ def _reject_column_override(table_full_name: str, column_name: str) -> None:
         store.pop(column_name, None)
         pending_store = st.session_state.get(_DEMO_BN_PENDING_KEY, {})
         pending_store.pop((table_full_name, column_name), None)
+        return
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            pk = composite_pk(table_full_name, column_name)
+            rows = rt.read_merged("business_name_overrides", pk_value=pk)
+            if rows and rows[0].get("status") == "pending_approval":
+                rt.delete("business_name_overrides", pk)
         return
     conn = _get_write_connection()
     with conn.cursor() as cursor:
@@ -455,7 +571,7 @@ def save_business_name(
     _upsert_column_override(override)
 
     _checkpoint_user_data()
-    if _duckdb_available():
+    if _duckdb_available() and not write_behind_active():
         if _admin:
             enqueue_column_sync(table_full_name, column_name, definition, user_name)
 
@@ -481,7 +597,7 @@ def approve_business_name(table_full_name: str, column_name: str) -> None:
         return
     _approve_column_override(table_full_name, column_name)
     user_name = st.session_state.get("user_name", "unknown")
-    if _duckdb_available():
+    if _duckdb_available() and not write_behind_active():
         enqueue_column_sync(table_full_name, column_name, item.get("definition", ""), user_name)
     _checkpoint_user_data()
     search_all_metadata.clear()
@@ -507,6 +623,25 @@ def get_table_business_name_override(table_full_name: str) -> dict:
         if not entry or entry.get("status", "published") != "published":
             return {}
         return {k: v for k, v in entry.items() if k != "status"}
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("table_business_name_overrides", pk_value=table_full_name)
+                if not rows or rows[0].get("status", "published") != "published":
+                    return {}
+                r = rows[0]
+                return {
+                    "business_name_en": str(r.get("business_name_en") or ""),
+                    "business_name_fr": str(r.get("business_name_fr") or ""),
+                    "business_definition_en": str(r.get("business_definition_en") or ""),
+                    "business_definition_fr": str(r.get("business_definition_fr") or ""),
+                    "edited_by": str(r.get("edited_by") or ""),
+                    "edited_at": str(r.get("edited_at") or ""),
+                }
+        except Exception as exc:
+            log.warning("Could not fetch write-behind table friendly name for %s: %s", table_full_name, exc)
+        return {}
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
@@ -556,6 +691,26 @@ def _upsert_table_business_name_override_demo(override: TableBusinessNameOverrid
         pending_store.pop(override.table_full_name, None)
 
 def _upsert_table_business_name_override_db(override: TableBusinessNameOverride) -> None:
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            from platform_core.outbox import utc_now_iso
+
+            rt.upsert(
+                "table_business_name_overrides",
+                {
+                    "table_full_name": override.table_full_name,
+                    "business_name_en": override.business_name_en,
+                    "business_name_fr": override.business_name_fr,
+                    "business_definition_en": override.business_definition_en,
+                    "business_definition_fr": override.business_definition_fr,
+                    "edited_by": override.edited_by,
+                    "edited_at": utc_now_iso(),
+                    "status": override.status,
+                },
+                actor=override.edited_by,
+            )
+        return
     conn = _get_write_connection()
     with conn.cursor() as cursor:
         cursor.execute_write(
@@ -600,6 +755,28 @@ def list_pending_table_business_names() -> list:
     """Return all table friendly-name overrides awaiting admin approval."""
     if is_demo_mode():
         return list(st.session_state.get(_DEMO_TBN_PENDING_KEY, {}).values())
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = [
+                    {
+                        "table_full_name": r.get("table_full_name", ""),
+                        "business_name_en": r.get("business_name_en", ""),
+                        "business_name_fr": r.get("business_name_fr", ""),
+                        "business_definition_en": r.get("business_definition_en", ""),
+                        "business_definition_fr": r.get("business_definition_fr", ""),
+                        "edited_by": r.get("edited_by", ""),
+                        "edited_at": r.get("edited_at", ""),
+                    }
+                    for r in rt.read_merged("table_business_name_overrides")
+                    if r.get("status") == "pending_approval"
+                ]
+                rows.sort(key=lambda r: str(r.get("edited_at") or ""), reverse=True)
+                return rows
+        except Exception as exc:
+            log.warning("Could not fetch write-behind pending table friendly names: %s", exc)
+        return []
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
@@ -627,6 +804,16 @@ def _approve_table_business_name_override(table_full_name: str) -> dict:
             st.session_state.get(_DEMO_TBN_PENDING_KEY, {}).pop(table_full_name, None)
             return {k: v for k, v in entry.items() if k != "status"}
         return {}
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rows = rt.read_merged("table_business_name_overrides", pk_value=table_full_name)
+            if rows:
+                row = dict(rows[0])
+                row["status"] = "published"
+                rt.upsert("table_business_name_overrides", row)
+                return {k: v for k, v in row.items() if k != "status"}
+        return {}
     conn = _get_write_connection()
     with conn.cursor() as cursor:
         cursor.execute_write(
@@ -641,6 +828,13 @@ def _reject_table_business_name_override(table_full_name: str) -> None:
     if is_demo_mode():
         st.session_state.get(_DEMO_TBN_KEY, {}).pop(table_full_name, None)
         st.session_state.get(_DEMO_TBN_PENDING_KEY, {}).pop(table_full_name, None)
+        return
+    if write_behind_active():
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rows = rt.read_merged("table_business_name_overrides", pk_value=table_full_name)
+            if rows and rows[0].get("status") == "pending_approval":
+                rt.delete("table_business_name_overrides", table_full_name)
         return
     conn = _get_write_connection()
     with conn.cursor() as cursor:
@@ -710,7 +904,7 @@ def save_table_business_name(
     _upsert_table_business_name_override(override)
 
     _checkpoint_user_data()
-    if _duckdb_available():
+    if _duckdb_available() and not write_behind_active():
         if _admin:
             enqueue_table_business_name_sync(
                 table_full_name,
@@ -740,7 +934,7 @@ def approve_table_business_name(table_full_name: str) -> None:
         return
     published = _approve_table_business_name_override(table_full_name)
     user_name = st.session_state.get("user_name", "unknown")
-    if _duckdb_available():
+    if _duckdb_available() and not write_behind_active():
         enqueue_table_business_name_sync(
             table_full_name,
             published.get("business_name_en", ""),
@@ -767,6 +961,15 @@ def get_table_steward(table_full_name: str) -> str:
     """Return steward_email: checks local overrides first, then catalog cache."""
     if is_demo_mode():
         return "steward@example.com"
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("table_metadata_overrides", pk_value=table_full_name)
+                if rows and rows[0].get("steward_email"):
+                    return str(rows[0]["steward_email"])
+        except Exception as exc:
+            logging.warning("Could not fetch write-behind steward for %s: %s", table_full_name, exc)
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:

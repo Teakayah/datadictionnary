@@ -19,10 +19,16 @@ services:
   dd-redis:
     profiles: ["api"]
     image: redis:7.2.4-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - dev-only-redis-password
     ports:
       - "6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-a", "dev-only-redis-password", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -75,7 +81,8 @@ services:
       DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
       TENANT_ID: demo-tenant
       CLIENT_ID: demo-client
-      REDIS_URL: redis://dd-redis:6379
+      REDIS_URL: redis://:dev-only-redis-password@dd-redis:6379
+      REDIS_PASSWORD: dev-only-redis-password
     volumes:
       - demo-catalog:/catalog:ro
     depends_on:

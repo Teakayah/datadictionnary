@@ -6,8 +6,8 @@ import os
 import re
 from urllib.parse import quote
 
+import httpx
 import pandas as pd
-import requests
 import streamlit as st
 
 from src.audit import (
@@ -323,7 +323,7 @@ def _fetch_live_preview_from_table_api(
         f"{table_data_api_url.rstrip('/')}/api/v1/tables/"
         f"{quote(cat, safe='')}/{quote(sch, safe='')}/{quote(tbl, safe='')}/query"
     )
-    resp = requests.post(
+    resp = httpx.post(
         endpoint,
         json={"page_size": 100},
         headers={

@@ -5,9 +5,27 @@ import concurrent.futures
 from pathlib import Path
 from databricks.sdk import WorkspaceClient
 from databricks import sql
-from dotenv import load_dotenv
 
-load_dotenv()
+
+def _load_dotenv_if_present() -> None:
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
+_load_dotenv_if_present()
 
 # Configuration
 CATALOG_CACHE = "data_governance"

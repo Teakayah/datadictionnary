@@ -1,118 +1,117 @@
-# Default configuration values for the Data Dictionary Helm chart.
+# Default configuration values for the Data Dictionary Helm chart (platform-app wrapper).
 # Validated against values.schema.json at install/upgrade/template time.
 #
 # Presets:
-#   - values-showcase.yaml : offline demo mode (mock auth + fixture data)
-#   - values-prod.yaml     : hardened production template (external Secrets)
+#   - values-prod.yaml     : hardened production template (external Secrets + TLS + RWX RO DuckDB PVC)
+#   - values-showcase.yaml : offline demo mode (mock auth + demo data)
+
+environment: production
 
 nameOverride: ""
 fullnameOverride: ""
 
-# Extra labels applied to all chart resources.
-commonLabels: {}
-
-# ── Container image (shared by dd-app, dd-api, dd-sync-worker, and dd-sync) ───
-image:
-  repository: ghcr.io/org/data-dictionary
-  # Defaults to Chart.appVersion when empty.
-  tag: ""
-  digest: ""
-  pullPolicy: IfNotPresent
-  pullSecrets: []
-
-# ── Service account ───────────────────────────────────────────────────────────
 serviceAccount:
   create: true
   name: ""
-  automountServiceAccountToken: false
   annotations: {}
 
-# ── Pod & container security defaults (UID/GID 10001 matches Dockerfile) ─────
-podSecurityContext:
-  seccompProfile:
-    type: RuntimeDefault
+auth:
+  enableMockAuth: false
+  tenantId: "00000000-0000-0000-0000-000000000000"
+  clientId: "00000000-0000-0000-0000-000000000001"
+  apiAudience: "api://data-dictionary"
+
+securityContext:
   runAsNonRoot: true
   runAsUser: 10001
   runAsGroup: 10001
   fsGroup: 10001
-
-containerSecurityContext:
-  seccompProfile:
-    type: RuntimeDefault
-  runAsNonRoot: true
-  runAsUser: 10001
-  runAsGroup: 10001
-  readOnlyRootFilesystem: true
   allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
   capabilities:
     drop:
       - ALL
 
+image:
+  repository: ghcr.io/teakayah/datadictionnary
+  tag: "0.1.0"
+  digest: ""
+  pullPolicy: IfNotPresent
+
 # ── Streamlit UI (dd-app) ─────────────────────────────────────────────────────
+# Horizontally scalable via Redis write-behind overlay + RO DuckDB snapshots + sticky cookies.
+replicas: 2
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+service:
+  enabled: true
+  type: ClusterIP
+  port: 8501
+  targetPort: 8501
+
 app:
-  # Keep at 1 until mutable user_data storage moves off shared DuckDB files.
-  replicas: 1
-  strategyType: Recreate
+  replicas: 2
   port: 8501
   baseUrlPath: ""
-  extraEnv: []
-  resources:
-    requests:
-      cpu: 250m
-      memory: 512Mi
-      ephemeral-storage: 256Mi
-    limits:
-      cpu: 1000m
-      memory: 1Gi
-      ephemeral-storage: 1Gi
-  nodeSelector: {}
-  tolerations: []
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
 
-# ── REST API + MCP server (dd-api) ────────────────────────────────────────────
+hpa:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 75
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+ingress:
+  enabled: true
+  className: nginx
+  host: datadictionary.internal
+  controllerNamespace: ingress-nginx
+  tls:
+    enabled: true
+    secretName: dd-tls-cert
+    clusterIssuer: letsencrypt-prod
+  stickySession:
+    enabled: true
+    cookieName: DD_AFFINITY
+  exposeApi: true
+  privateCidrs: []
+  annotations: {}
+
+# ── Stateless REST API + MCP server (dd-api) ──────────────────────────────────
 api:
   enabled: true
-  # Used only when api.hpa.enabled is false.
   replicas: 2
   port: 8080
   workers: 2
-  userDataPath: ""
-  resources:
-    requests:
-      cpu: 250m
-      memory: 384Mi
-      ephemeral-storage: 128Mi
-    limits:
-      cpu: 1000m
-      memory: 768Mi
-      ephemeral-storage: 512Mi
   hpa:
     enabled: true
     minReplicas: 2
     maxReplicas: 8
     targetCPUUtilizationPercentage: 65
-    targetMemoryUtilizationPercentage: 80
-  pdb:
-    enabled: true
-    minAvailable: 1
-  nodeSelector: {}
-  tolerations: []
 
-# ── Sidecar write-back sync worker (dd-sync-worker) ───────────────────────────
+# ── Single-replica write-behind Sync Worker (dd-sync-worker) ──────────────────
 syncWorker:
   enabled: true
+  replicas: 1
   port: 8765
-  terminationGracePeriodSeconds: 60
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-      ephemeral-storage: 256Mi
-    limits:
-      cpu: 500m
-      memory: 768Mi
-      ephemeral-storage: 1Gi
-  nodeSelector: {}
-  tolerations: []
+  image:
+    repository: ghcr.io/teakayah/datadictionnary
+    tag: "0.1.0"
+    digest: ""
 
 # ── Nightly Unity Catalog metadata sync (CronJob dd-sync) ─────────────────────
 cronJob:
@@ -123,20 +122,17 @@ cronJob:
   backoffLimit: 2
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-      ephemeral-storage: 256Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
-      ephemeral-storage: 1Gi
 
-# ── Redis cache ───────────────────────────────────────────────────────────────
+# ── Demo catalog seed job (showcase/development only) ─────────────────────────
+demoCatalog:
+  enabled: false
+
+# ── Mandatory Redis operational layer (TLS + requirepass + AOF) ───────────────
 redis:
   enabled: true
-  # Set externalUrl (and redis.enabled=false) to use an external Redis cluster.
+  urlSecret:
+    name: dd-secrets
+    key: REDIS_URL
   externalUrl: ""
   image:
     repository: redis
@@ -144,118 +140,67 @@ redis:
     pullPolicy: IfNotPresent
   port: 6379
   maxmemory: "256mb"
-  auth:
-    enabled: true
-    passwordSecretKey: REDIS_PASSWORD
   tls:
-    enabled: false
-    existingSecret: ""
+    enabled: true
+    existingSecret: dd-redis-tls
     certFilename: tls.crt
     keyFilename: tls.key
     caFilename: ca.crt
+  auth:
+    enabled: true
+    existingSecret: dd-secrets
+    existingSecretKey: REDIS_PASSWORD
   persistence:
-    enabled: true
-    size: 1Gi
+    appendonly: true
+    size: 5Gi
     storageClassName: ""
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-      ephemeral-storage: 128Mi
-    limits:
-      cpu: 250m
-      memory: 320Mi
-      ephemeral-storage: 256Mi
 
-# ── Shared DuckDB storage PVC ─────────────────────────────────────────────────
-storage:
+# ── Read-Only DuckDB snapshots PVC ────────────────────────────────────────────
+persistence:
   enabled: true
-  existingClaim: ""
-  accessModes:
-    - ReadWriteMany
+  accessMode: ReadWriteMany
   size: 5Gi
-  # Must be a ReadWriteMany-capable storage class when sharing across pods.
-  storageClassName: standard
-  mountPath: /data
+  storageClassName: ""
+  mountPath: /var/data/snapshots
 
-demoCatalog:
-  enabled: false
+networkPolicy:
+  enabled: true
+  allowDns: true
+  egressPorts:
+    - 443
+    - 6379
 
-# ── Application configuration (ConfigMap) ─────────────────────────────────────
+# ── Application configuration (ConfigMap & explicit env; no envFrom) ──────────
 config:
-  environment: production
-  logLevel: INFO
-  redirectUri: https://datadictionary.internal/
-  userDataBackend: duckdb
-  duckdbPath: /data/dictionary_cache.duckdb
-  syncHealthzPort: 8765
-  # Comma-separated CORS origins for dd-api (leave empty for "*" in dev).
-  allowedOrigins: ""
-  # Leave empty to default to CLIENT_ID.
-  apiAudience: ""
-  businessNames:
-    table: governance.dictionary.business_names
-    colFullName: full_name
-    colNameEn: friendly_name_eng
-    colNameFr: friendly_name_fr
-    colDefEn: field_definition_eng
-    colDefFr: field_definition_fr
-  features:
-    # enableMockAuth=true is allowed ONLY when config.environment=development.
-    enableMockAuth: false
-    demoData: false
-    enablePipelines: false
-    enableSemanticSearch: false
-    databricksEmbeddingEndpoint: ""
-  extraEnv: {}
+  LOG_LEVEL: INFO
+  AIRGAPPED_MODE: "true"
+  DEMO_DATA: "false"
+  DUCKDB_PATH: /var/data/snapshots/dictionary_cache.duckdb
+  DUCKDB_READ_ONLY: "true"
+  WRITE_BEHIND_ENABLED: "true"
+  REDIRECT_URI: https://datadictionary.internal/
+  SYNC_HEALTHZ_PORT: "8765"
+  REDIS_TLS_CA_FILE: /etc/redis/tls/ca.crt
+  ENABLE_PIPELINES: "false"
+  ENABLE_SEMANTIC_SEARCH: "false"
+  BUSINESS_NAMES_TABLE: governance.dictionary.business_names
+  BUSINESS_NAMES_COL_FULL_NAME: full_name
+  BUSINESS_NAMES_COL_NAME_EN: friendly_name_eng
+  BUSINESS_NAMES_COL_NAME_FR: friendly_name_fr
+  BUSINESS_NAMES_COL_DEF_EN: field_definition_eng
+  BUSINESS_NAMES_COL_DEF_FR: field_definition_fr
 
-# ── Secrets (Databricks, Entra ID, optional SMTP & RBAC group IDs) ────────────
+# Explicit secretKeyRef map (no envFrom; never store secret literals in values).
 secrets:
-  # For production, set create: false and supply an externally managed Secret.
-  create: true
-  existingSecret: ""
-  data:
-    DATABRICKS_HOST: placeholder
-    DATABRICKS_HTTP_PATH: placeholder
-    DATABRICKS_TOKEN: placeholder
-    TENANT_ID: placeholder
-    CLIENT_ID: placeholder
-    CLIENT_SECRET: placeholder
-    SMTP_HOST: placeholder
-    SMTP_PORT: placeholder
-    SMTP_USER: placeholder
-    SMTP_PASSWORD: placeholder
-    SMTP_FROM: placeholder
-    EDITOR_GROUPS: placeholder
-    ADMIN_GROUPS: placeholder
-    REDIS_PASSWORD: placeholder
-    POSTGRES_DSN: placeholder
-
-# ── Ingress (nginx) ───────────────────────────────────────────────────────────
-ingress:
-  enabled: true
-  className: nginx
-  host: datadictionary.internal
-  tls:
-    enabled: true
-    secretName: dd-tls-cert
-    clusterIssuer: letsencrypt-prod
-  # When true and api.enabled=true, expose /api and /mcp on the same host.
-  exposeApi: true
-  annotations: {}
-
-# ── NetworkPolicies ───────────────────────────────────────────────────────────
-networkPolicies:
-  enabled: true
-  ingressNamespace: ingress-nginx
-  allowSmtpEgress: false
-  smtpPort: 587
-
-# ── Namespace ResourceQuota ───────────────────────────────────────────────────
-resourceQuota:
-  enabled: true
-  hard:
-    requestsCpu: "4"
-    requestsMemory: 6Gi
-    limitsCpu: "12"
-    limitsMemory: 12Gi
+  DATABRICKS_HOST:
+    name: dd-secrets
+    key: DATABRICKS_HOST
+  DATABRICKS_HTTP_PATH:
+    name: dd-secrets
+    key: DATABRICKS_HTTP_PATH
+  DATABRICKS_TOKEN:
+    name: dd-secrets
+    key: DATABRICKS_TOKEN
+  CLIENT_SECRET:
+    name: dd-secrets
+    key: CLIENT_SECRET

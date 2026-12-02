@@ -22,6 +22,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from platform_core.middleware import (
+    CorrelationIDMiddleware,
+    SecurityHeadersMiddleware,
+    build_cors_origins,
+)
 
 from src.api.auth import _validate_auth_config, validate_token
 from src.api.routers import admin, browser_auth, health, lineage, search, tables
@@ -31,48 +36,6 @@ from src.mcp_server.server import _current_user, mcp
 os.environ.setdefault("DUCKDB_READ_ONLY", "true")
 
 logger = logging.getLogger(__name__)
-
-
-# ── Security headers ──────────────────────────────────────────────────────────
-
-_SECURITY_HEADERS = [
-    (b"x-content-type-options", b"nosniff"),
-    (b"x-frame-options", b"DENY"),
-    (b"referrer-policy", b"strict-origin-when-cross-origin"),
-    # Disable legacy XSS filter — modern browsers ignore it and it can cause
-    # security issues of its own.
-    (b"x-xss-protection", b"0"),
-    # API responses must not be cached by proxies or browsers.
-    (b"cache-control", b"no-store"),
-    # Defense in depth: strict baseline Content-Security-Policy
-    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none';"),
-]
-
-if os.getenv("ENVIRONMENT") == "production":
-    _SECURITY_HEADERS.append(
-        (b"strict-transport-security", b"max-age=31536000; includeSubDomains")
-    )
-
-
-class _SecurityHeadersMiddleware:
-    """Inject security headers into every HTTP response."""
-
-    def __init__(self, app) -> None:
-        self._app = app
-
-    async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http":
-            await self._app(scope, receive, send)
-            return
-
-        async def _patched_send(message) -> None:
-            if message["type"] == "http.response.start":
-                headers = list(message.get("headers", []))
-                headers.extend(_SECURITY_HEADERS)
-                message = {**message, "headers": headers}
-            await send(message)
-
-        await self._app(scope, receive, _patched_send)
 
 
 # ── Startup validation ────────────────────────────────────────────────────────
@@ -85,18 +48,9 @@ async def lifespan(app: FastAPI):
 
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
-# Restrict origins via ALLOWED_ORIGINS env var (comma-separated).
-# Defaults to ["*"] for backward-compat; set explicitly in production.
-# We never allow credentials here because all auth is via Bearer tokens
-# in headers, never cookies.  Mixing credentials=True with "*" is
-# forbidden by the CORS spec anyway.
-
-_raw = os.getenv("ALLOWED_ORIGINS", "")
-_env = os.getenv("ENVIRONMENT", "production").lower()
-ALLOWED_ORIGINS: list[str] = (
-    [o.strip() for o in _raw.split(",") if o.strip()]
-    or (["*"] if _env == "development" else [])
-)
+# Strict CORS origins via platform_core.middleware.build_cors_origins():
+# explicit dev origins only in development, always [] outside development.
+ALLOWED_ORIGINS: list[str] = build_cors_origins()
 
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
@@ -119,9 +73,6 @@ app = FastAPI(
     ],
 )
 
-# Security headers on every response (registered first so they wrap all others)
-app.add_middleware(_SecurityHeadersMiddleware)
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -137,6 +88,9 @@ app.add_middleware(
     ],
     expose_headers=["X-Correlation-ID"],
 )
+app.add_middleware(CorrelationIDMiddleware)
+# Security headers on every response (registered last so it wraps all others)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(health.router)
 app.include_router(browser_auth.router)

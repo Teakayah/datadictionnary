@@ -103,36 +103,24 @@ file). It runs in its own pod, separate from the Streamlit app.</p>
 </thead>
 <tbody>
 <tr><td><strong>Entry point</strong></td><td><code>python -m src.sync.daemon</code></td></tr>
-<tr><td><strong>Source</strong></td><td><code>src/sync/daemon.py</code>, <code>src/sync/daemon_db.py</code>, <code>src/sync/dr_resync.py</code>, <code>src/sync/push.py</code></td></tr>
-<tr><td><strong>k8s manifest</strong></td><td><code>k8s/deployment-sync-worker.yaml</code> (<code>Deployment dd-sync-worker</code>, <code>replicas: 1</code>, <code>Recreate</code>)</td></tr>
-<tr><td><strong>Image</strong></td><td>Same image as <code>dd-app</code>; <code>command:</code> is overridden in the manifest.</td></tr>
+<tr><td><strong>Source</strong></td><td><code>src/sync/daemon.py</code>, <code>src/sync/daemon_db.py</code>, <code>src/sync/dr_resync.py</code>, <code>src/sync/push.py</code>, <code>platform_core.sync_worker</code></td></tr>
+<tr><td><strong>Helm chart</strong></td><td><code>charts/data-dictionary/</code> (<code>templates/sync-worker.yaml</code> via <code>platform-app</code>, <code>replicas: 1</code>, <code>Recreate</code>)</td></tr>
+<tr><td><strong>Image</strong></td><td>Same image as <code>dd-app</code>; <code>command:</code> is overridden in the Helm template / Compose service.</td></tr>
 <tr><td><strong>Healthz</strong></td><td><code>GET :8765/healthz</code> — 200 if heartbeat is fresh, 503 if stale.</td></tr>
-<tr><td><strong>State</strong></td><td><code>user_data.pending_sync</code> (queue) + <code>user_data.site_settings</code> (status keys).</td></tr>
+<tr><td><strong>State</strong></td><td>Redis write-behind (<code>overlay:<table></code> + <code>stream:pending_sync</code>) + RO DuckDB snapshots (<code>/var/data/snapshots</code>).</td></tr>
 </tbody>
 </table>
 <hr>
 </section>
 <section class="section" id="architecture-in-one-diagram">
 <h2>Architecture in one diagram</h2>
-<details class="ascii-container"><summary>View Diagram (Raw ASCII)</summary><pre>┌────────────────────┐            ┌────────────────────┐         ┌──────────────┐
-│  dd-app pods       │            │  dd-sync-worker    │         │  Databricks  │
-│  (HPA: 2–10)       │            │  (replicas: 1)     │         │  SQL Wh / UC │
-│                    │  enqueue   │                    │  push   │              │
-│  Streamlit UI      │ ────────▶  │  python -m         │ ──────▶ │              │
-│  + DuckDB attach   │            │  src.sync.daemon   │ ◀────── │              │
-│                    │            │                    │  pull   │              │
-│                    │            │                    │  (DR)   │              │
-└──────────┬─────────┘            └─────────┬──────────┘         └──────────────┘
-           │                                │
-           └────────────  PVC dd-data  ─────┘
-                  /data/dict.duckdb              (catalog cache, written by sync_metadata.py)
-                  /data/dict_user_data.duckdb    (queue + overrides + audit log + comments)
-                       ↑ daemon writes worker_heartbeat + dr_resync_status here;
-                         Streamlit reads them back via user_data.site_settings</pre></details>
-<p>Streamlit pods only <strong>enqueue</strong> into <code>pending_sync</code> and write user
-overrides directly. The sync worker is the only process that pushes to
-Databricks. The pending_sync table is the IPC bus — no message broker,
-no extra infrastructure.</p>
+<details class="ascii-container"><summary>View Diagram (Raw ASCII)</summary><pre>┌────────────────────────┐      Redis overlay +      ┌────────────────────┐         ┌──────────────┐
+│  dd-app / dd-api pods  │      stream:pending_sync  │  dd-sync-worker    │         │  Databricks  │
+│  (HPA: 2..N)           │ ────────────────────────▶ │  (replicas: 1)     │ ──────▶ │  SQL Wh / UC │
+│                        │                           │  python -m         │ ◀────── │              │
+│  RO DuckDB snapshot    │ ◀── snapshot rebuild ──── │  src.sync.daemon   │  pull   │              │
+└────────────────────────┘     (watermark prune)     └────────────────────┘  (DR)   └──────────────┘</pre></details>
+<p>Web and API pods open DuckDB snapshots with <code>read_only=True</code> and record user mutations into Redis (<code>overlay:<table></code> + <code>stream:pending_sync</code>). The single-replica sync worker drains the stream, commits idempotently to Databricks, rebuilds RO DuckDB snapshots, and prunes absorbed overlay entries.</p>
 <hr>
 </section>
 <section class="section" id="operational-basics">
@@ -174,8 +162,8 @@ running ad hoc).</p>
 </section>
 <section class="section" id="configuration">
 <h2>Configuration</h2>
-<p>All configuration is via environment variables (set in <code>k8s/configmap.yaml</code>
-or per-pod env). Defaults are sensible — only override if you have a reason.</p>
+<p>All configuration is via environment variables (set in <code>charts/data-dictionary/values.yaml</code>
+<code>config</code> / <code>secrets</code> or per-pod env; <code>envFrom</code> is prohibited). Defaults are sensible — only override if you have a reason.</p>
 <table class="status-table">
 <thead>
 <tr><th>Variable</th><th>Default</th><th>Purpose</th></tr>
@@ -261,12 +249,8 @@ otherwise healthy — pending_sync drain still happens on every cycle.</p>
   FROM user_data.pending_sync
  WHERE status IN ('pending', 'failed')
  GROUP BY sync_type;</code></pre>
-<h3>Two writers contention (DuckDB OS lock)</h3>
-<p>Multiple processes write to <code>USER_DATA_PATH</code>: the sync worker and the
-Streamlit pods (which enqueue and write user overrides). DuckDB serialises
-them via an OS-level file lock. At low write volume (typical for this
-app) you'll never notice. If write contention shows up under load the
-fix is migrating <code>user_data</code> to PostgreSQL — tracked in TODO.md.</p>
+<h3>Multi-replica isolation (Redis write-behind + RO DuckDB)</h3>
+<p>Web and API replicas (<code>dd-app</code> and <code>dd-api</code>) open DuckDB snapshots with <code>read_only=True</code> and record user mutations into Redis (<code>overlay:<table></code> + <code>stream:pending_sync</code>). Only the single-replica sync worker (<code>replicas: 1</code>, enforced by <code>charts/data-dictionary/values.schema.json</code>) commits batched <code>MERGE INTO</code> / <code>DELETE</code> statements to the SQL Data Warehouse, rebuilds RO DuckDB snapshots, and prunes absorbed Redis overlay entries. No PostgreSQL database is used.</p>
 <hr>
 </section>
 <section class="section" id="related-runbooks-adrs">

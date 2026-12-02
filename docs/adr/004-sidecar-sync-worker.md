@@ -1,8 +1,10 @@
 # ADR 004 — Sidecar sync worker
 
-**Status:** Accepted
-**Date:** 2026-05-07
+**Status:** Amended by Common Platform Standard (`docs/adr-011-mutable-storage-ha-migration.md` & `data-platform-common` ADR-002)
+**Date:** 2026-05-07 (Amended 2026-12-01)
 **Deciders:** Platform team
+
+> **Note (Common Platform Standardization):** Multi-replica deployments now use Redis write-behind overlays (`overlay:<table>` + `stream:pending_sync`) and read-only DuckDB snapshots (`DUCKDB_READ_ONLY=true`) managed by the single-replica (`replicas: 1`) sync worker (`charts/data-dictionary/` wrapping `platform-app`), rather than shared writable DuckDB files or PostgreSQL.
 
 ---
 
@@ -93,7 +95,7 @@ status keys (`worker_heartbeat`, `dr_resync_status`) into
 - HTTP `GET :8765/healthz` returns 200 if a heartbeat was written within
   `HEALTHZ_TIMEOUT_S` (60s; module constant since the 2026-06 audit,
   formerly the `SYNC_HEALTHZ_TIMEOUT_S` env var), else 503 — used by the
-  k8s liveness probe.
+  Kubernetes liveness probe.
 - Stale-row recovery at the top of every cycle: rows in `'syncing'`
   state with `last_attempt_at < now - STALE_ROW_TIMEOUT_S` (300s; module
   constant, formerly `SYNC_STALE_ROW_S`) flip back to `'pending'`. A
@@ -185,10 +187,7 @@ mode if needed; for now the long-lived Deployment wins.
 
 - Two Deployments to operate instead of one. Documented in
   `docs/runbooks/sync-worker.md`.
-- DuckDB still has multiple writers (Streamlit pods + daemon). Today
-  the OS file lock serialises them and write volume is low enough that
-  it doesn't matter. If write contention surfaces under load, migrate
-  `user_data` to PostgreSQL — tracked in TODO.md.
+- DuckDB still has multiple writers in legacy local single-node mode. In standard multi-replica Kubernetes deployments, web/API pods open read-only DuckDB snapshots and write via Redis write-behind (`stream:pending_sync`), as documented in `docs/adr-011-mutable-storage-ha-migration.md`.
 - The UI no longer shows "Active vs Idle mode" because the daemon
   doesn't track UI activity any more. We replaced that panel with
   "Worker heartbeat" + "Self-Healing (DR)" — more accurate, less

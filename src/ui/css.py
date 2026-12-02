@@ -1,9 +1,9 @@
 from __future__ import annotations
 """Design system CSS loader, brand profile consumer, and theme switcher.
 
-Reads assets/design.css, assets/vis_dialog.css, and assets/fonts/fonts.css,
-consumes the active brand profile from Portal (with zero-crash fallback),
-and injects Light/Dark/System theme CSS custom properties + WCAG aria patch.
+Delegates editorial Light/Dark tokens, WCAG 2.1 AA contrast helpers, Portal
+brand profile fetching (via ``httpx``), and air-gapped font stacks to
+``platform_ui``, while preserving Dictionary's existing stylesheet and public API.
 
 Public API:
     DESIGN_CSS                 — full design-system stylesheet as a plain CSS string
@@ -22,24 +22,44 @@ import copy
 import logging
 import os
 import re
-import time
 
-import requests
 import streamlit as st
 import streamlit.components.v1 as components
+
+from platform_ui.theme import (
+    BrandProfileClient,
+    DEFAULT_BRAND_PROFILE as _PLATFORM_DEFAULT_BRAND_PROFILE,
+    FONTS_CSS_PATH as _PLATFORM_FONTS_CSS_PATH,
+    ThemePreferences,
+    build_theme_css as _platform_build_theme_css,
+    get_theme_mode as _platform_get_theme_mode,
+    is_airgapped_mode,
+    set_theme_mode as _platform_set_theme_mode,
+)
+from platform_ui.tokens import (
+    ALLOWED_THEME_MODES,
+    DEFAULT_DARK_TOKENS,
+    DEFAULT_LIGHT_TOKENS,
+    TOKEN_KEYS,
+    contrast_ratio,
+    normalize_tokens,
+    relative_luminance,
+    sanitize_logo_url,
+    validate_palette_contrast,
+)
 
 log = logging.getLogger(__name__)
 
 _ASSETS = Path(__file__).parent.parent.parent / "assets"
-_FONTS_CSS_PATH = _ASSETS / "fonts" / "fonts.css"
+_LOCAL_FONTS_PATH = _ASSETS / "fonts" / "fonts.css"
 
 DESIGN_CSS: str = (_ASSETS / "design.css").read_text(encoding="utf-8")
 VIS_WIDE_CSS: str = "<style>\n" + (_ASSETS / "vis_dialog.css").read_text(encoding="utf-8") + "\n</style>"
 
 _LOCAL_FONTS_CSS: str = (
-    _FONTS_CSS_PATH.read_text(encoding="utf-8")
-    if _FONTS_CSS_PATH.exists()
-    else ""
+    _PLATFORM_FONTS_CSS_PATH.read_text(encoding="utf-8")
+    if _PLATFORM_FONTS_CSS_PATH.exists()
+    else (_LOCAL_FONTS_PATH.read_text(encoding="utf-8") if _LOCAL_FONTS_PATH.exists() else "")
 )
 
 _GOOGLE_FONTS_RE = re.compile(
@@ -48,131 +68,56 @@ _GOOGLE_FONTS_RE = re.compile(
     re.IGNORECASE,
 )
 
-_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+_STYLE_WRAPPER_RE = re.compile(r"^<style[^>]*>\s*|\s*</style>$", re.IGNORECASE)
 
-BRAND_TOKEN_KEYS: tuple[str, ...] = (
-    "paper",
-    "paper_deep",
-    "paper_ink",
-    "ink",
-    "ink_90",
-    "ink_80",
-    "ink_60",
-    "ink_40",
-    "ink_20",
-    "ink_10",
-    "border_control",
-    "accent",
-    "accent_ink",
-    "accent_wash",
-    "forest",
-    "forest_wash",
-    "ochre",
-    "ochre_wash",
-    "deepblue",
-    "deepblue_wash",
-)
-
-DEFAULT_LIGHT_TOKENS: dict[str, str] = {
-    "paper": "#FAF7F0",
-    "paper_deep": "#F2EDE1",
-    "paper_ink": "#E8E1D0",
-    "ink": "#14110C",
-    "ink_90": "#2A2620",
-    "ink_80": "#3D3830",
-    "ink_60": "#6B645A",
-    "ink_40": "#6E675C",
-    "ink_20": "#C9C2B4",
-    "ink_10": "#DCD6C8",
-    "border_control": "#857D72",
-    "accent": "#B8362A",
-    "accent_ink": "#8C271E",
-    "accent_wash": "#F3DFD9",
-    "forest": "#3F5E3A",
-    "forest_wash": "#E3E9DE",
-    "ochre": "#9A6D1C",
-    "ochre_wash": "#F0E5CC",
-    "deepblue": "#2B4A6B",
-    "deepblue_wash": "#DDE4EC",
-}
-
-DEFAULT_DARK_TOKENS: dict[str, str] = {
-    "paper": "#161412",
-    "paper_deep": "#201D19",
-    "paper_ink": "#2D2923",
-    "ink": "#F5F1E8",
-    "ink_90": "#E5DFD3",
-    "ink_80": "#D3CBBF",
-    "ink_60": "#B2A99B",
-    "ink_40": "#9E9587",
-    "ink_20": "#474139",
-    "ink_10": "#332E28",
-    "border_control": "#8A8175",
-    "accent": "#E36B5E",
-    "accent_ink": "#F08C81",
-    "accent_wash": "#3B201D",
-    "forest": "#7FB377",
-    "forest_wash": "#1F2E1D",
-    "ochre": "#E0B256",
-    "ochre_wash": "#332917",
-    "deepblue": "#7FA6CC",
-    "deepblue_wash": "#1D2A38",
-}
-
-DEFAULT_BRAND_PROFILE: dict = {
-    "version": 1,
-    "company_name": "Data Platform",
-    "logo_url": "",
-    "logo_alt_en": "Company logo",
-    "logo_alt_fr": "Logo de l'entreprise",
-    "default_theme_mode": "system",
-    "light_tokens": dict(DEFAULT_LIGHT_TOKENS),
-    "dark_tokens": dict(DEFAULT_DARK_TOKENS),
-    "published_by": "system",
-    "published_at": "",
-}
+BRAND_TOKEN_KEYS: tuple[str, ...] = TOKEN_KEYS
+VALID_THEME_MODES: tuple[str, ...] = ALLOWED_THEME_MODES
+DEFAULT_BRAND_PROFILE: dict = copy.deepcopy(_PLATFORM_DEFAULT_BRAND_PROFILE)
 
 _BRAND_CACHE_TTL_S = 60.0
-_brand_profile_cache: dict[str, tuple[float, dict]] = {}
-
-VALID_THEME_MODES: tuple[str, ...] = ("system", "light", "dark")
+_brand_clients: dict[str, BrandProfileClient] = {}
 
 
 def clear_brand_profile_cache() -> None:
     """Clear the in-process brand profile TTL cache."""
-    _brand_profile_cache.clear()
+    _brand_clients.clear()
 
 
 def _sanitize_tokens(raw_tokens: object, defaults: dict[str, str]) -> dict[str, str]:
-    """Validate hex tokens against defaults so untrusted strings never enter CSS."""
-    sanitized = dict(defaults)
+    """Validate hex tokens against defaults using ``platform_ui.tokens.normalize_tokens``."""
     if not isinstance(raw_tokens, dict):
+        return dict(defaults)
+    filtered = {k: v for k, v in raw_tokens.items() if k in BRAND_TOKEN_KEYS}
+    try:
+        return normalize_tokens(filtered, defaults)
+    except ValueError:
+        sanitized = dict(defaults)
+        for key, val in filtered.items():
+            try:
+                sanitized[key] = normalize_tokens({key: val}, defaults)[key]
+            except ValueError:
+                continue
         return sanitized
-    for key in BRAND_TOKEN_KEYS:
-        val = raw_tokens.get(key)
-        if isinstance(val, str) and _HEX_COLOR_RE.match(val.strip()):
-            sanitized[key] = val.strip()
-    return sanitized
 
 
 def _sanitize_logo_url(raw_url: object, portal_base_url: str) -> str:
-    """Allow safe relative or http(s) logo URLs; reject javascript:/data: payloads."""
-    if not isinstance(raw_url, str):
+    """Allow safe relative or http(s) logo URLs; resolve Portal-relative paths."""
+    if not isinstance(raw_url, str) or not raw_url.strip():
         return ""
-    url = raw_url.strip()
-    if not url:
+    try:
+        url = sanitize_logo_url(raw_url)
+    except ValueError:
         return ""
-    if url.startswith("/") and not url.startswith("//"):
+    if url == "/logo-mark.svg":
+        return url
+    if url.startswith("/"):
         public_base = (
             os.getenv("PORTAL_PUBLIC_URL", "").strip()
             or os.getenv("DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL", "").strip()
             or portal_base_url
         ).rstrip("/")
         return f"{public_base}{url}" if public_base else url
-    lower = url.lower()
-    if lower.startswith("https://") or lower.startswith("http://"):
-        return url
-    return ""
+    return url
 
 
 def _hex_to_rgb_triplet(hex_color: str, fallback: str = "250, 247, 240") -> str:
@@ -189,53 +134,30 @@ def _hex_to_rgb_triplet(hex_color: str, fallback: str = "250, 247, 240") -> str:
 
 
 def get_active_brand_profile() -> dict:
-    """Fetch the active brand profile from Portal with short TTL cache and fallback."""
+    """Fetch the active brand profile from Portal via ``platform_ui.BrandProfileClient``."""
     portal_base_url = os.getenv("PORTAL_BASE_URL", "").strip().rstrip("/")
     if not portal_base_url:
         return copy.deepcopy(DEFAULT_BRAND_PROFILE)
 
-    now = time.monotonic()
-    cached = _brand_profile_cache.get(portal_base_url)
-    if cached is not None and (now - cached[0]) < _BRAND_CACHE_TTL_S:
-        return copy.deepcopy(cached[1])
+    client = _brand_clients.get(portal_base_url)
+    if client is None:
+        client = BrandProfileClient(
+            portal_base_url,
+            ttl_seconds=_BRAND_CACHE_TTL_S,
+            timeout_seconds=2.0,
+        )
+        _brand_clients[portal_base_url] = client
 
-    fallback = copy.deepcopy(DEFAULT_BRAND_PROFILE)
-    try:
-        resp = requests.get(f"{portal_base_url}/api/v1/brand/active", timeout=2.0)
-        if resp.status_code != 200:
-            log.warning("Brand profile fetch returned status %s; using defaults.", resp.status_code)
-            _brand_profile_cache[portal_base_url] = (now, fallback)
-            return copy.deepcopy(fallback)
-        data = resp.json()
-        if not isinstance(data, dict):
-            _brand_profile_cache[portal_base_url] = (now, fallback)
-            return copy.deepcopy(fallback)
-
-        default_mode = str(data.get("default_theme_mode", "system") or "system").strip().lower()
-        if default_mode not in VALID_THEME_MODES:
-            default_mode = "system"
-
-        profile = {
-            "version": data.get("version", 1),
-            "company_name": str(data.get("company_name") or DEFAULT_BRAND_PROFILE["company_name"]).strip(),
-            "logo_url": _sanitize_logo_url(data.get("logo_url", ""), portal_base_url),
-            "logo_alt_en": str(data.get("logo_alt_en") or DEFAULT_BRAND_PROFILE["logo_alt_en"]).strip(),
-            "logo_alt_fr": str(data.get("logo_alt_fr") or DEFAULT_BRAND_PROFILE["logo_alt_fr"]).strip(),
-            "default_theme_mode": default_mode,
-            "light_tokens": _sanitize_tokens(data.get("light_tokens"), DEFAULT_LIGHT_TOKENS),
-            "dark_tokens": _sanitize_tokens(data.get("dark_tokens"), DEFAULT_DARK_TOKENS),
-            "published_by": str(data.get("published_by") or "system"),
-            "published_at": str(data.get("published_at") or ""),
-        }
-        _brand_profile_cache[portal_base_url] = (now, profile)
-        return copy.deepcopy(profile)
-    except Exception as exc:
-        log.warning("Could not fetch brand profile from Portal (%s); using defaults.", exc)
-        _brand_profile_cache[portal_base_url] = (now, fallback)
-        return copy.deepcopy(fallback)
+    profile = copy.deepcopy(client.get_active_profile())
+    profile["logo_url"] = _sanitize_logo_url(profile.get("logo_url", ""), portal_base_url)
+    return profile
 
 
-def get_theme_mode(profile: dict | None = None) -> str:
+def get_theme_mode(
+    profile: dict | None = None,
+    *,
+    preferences: ThemePreferences | None = None,
+) -> str:
     """Return the active theme mode ('system' | 'light' | 'dark')."""
     try:
         session_mode = st.session_state.get("theme_mode")
@@ -243,29 +165,37 @@ def get_theme_mode(profile: dict | None = None) -> str:
             return session_mode.lower()
     except Exception:
         pass
+
+    default_mode = "system"
     if profile:
         prof_mode = str(profile.get("default_theme_mode", "system") or "system").strip().lower()
         if prof_mode in VALID_THEME_MODES:
-            return prof_mode
-    return "system"
+            default_mode = prof_mode
+
+    try:
+        return _platform_get_theme_mode(default_mode, preferences=preferences)
+    except Exception:
+        return default_mode
 
 
-def set_theme_mode(mode: str) -> None:
-    """Set the active theme mode in Streamlit session state."""
+def set_theme_mode(
+    mode: str,
+    *,
+    preferences: ThemePreferences | None = None,
+) -> None:
+    """Set the active theme mode in Streamlit session state (and optional preference store)."""
     norm = str(mode or "system").strip().lower()
     if norm in VALID_THEME_MODES:
+        _platform_set_theme_mode(norm, preferences=preferences)
         st.session_state["theme_mode"] = norm
 
 
-def _format_css_vars(tokens: dict[str, str]) -> str:
-    """Serialize a validated token dict into CSS custom property declarations."""
-    lines = []
-    for key in BRAND_TOKEN_KEYS:
-        css_name = key.replace("_", "-")
-        lines.append(f"    --{css_name}: {tokens[key]};")
-    lines.append(f"    --paper-rgb: {_hex_to_rgb_triplet(tokens['paper'])};")
-    lines.append(f"    --ink-subtle: {tokens['ink_40']};")
-    return "\n".join(lines)
+def _format_extra_css_vars(tokens: dict[str, str]) -> str:
+    """Serialize Dictionary-specific derived CSS custom properties."""
+    return (
+        f"    --paper-rgb: {_hex_to_rgb_triplet(tokens['paper'])};\n"
+        f"    --ink-subtle: {tokens['ink_40']};"
+    )
 
 
 _DARK_SURFACE_OVERRIDES = """
@@ -287,28 +217,44 @@ _DARK_SURFACE_OVERRIDES = """
 
 
 def build_brand_theme_css(profile: dict, theme_mode: str) -> str:
-    """Build dynamic CSS custom properties for Light, Dark, or System mode."""
+    """Build dynamic CSS custom properties for Light, Dark, or System mode via ``platform_ui``."""
     light_tokens = _sanitize_tokens(profile.get("light_tokens"), DEFAULT_LIGHT_TOKENS)
     dark_tokens = _sanitize_tokens(profile.get("dark_tokens"), DEFAULT_DARK_TOKENS)
-    light_vars = _format_css_vars(light_tokens)
-    dark_vars = _format_css_vars(dark_tokens)
+    sanitized_profile = {
+        **DEFAULT_BRAND_PROFILE,
+        **(profile or {}),
+        "light_tokens": light_tokens,
+        "dark_tokens": dark_tokens,
+    }
+
+    platform_css = _platform_build_theme_css(
+        sanitized_profile,
+        theme_mode=theme_mode,
+        airgapped=is_airgapped_mode(),
+    )
+    platform_css = _STYLE_WRAPPER_RE.sub("", platform_css)
+
+    light_extra = _format_extra_css_vars(light_tokens)
+    dark_extra = _format_extra_css_vars(dark_tokens)
 
     if theme_mode == "dark":
-        return f":root {{\n{dark_vars}\n{_DARK_SURFACE_OVERRIDES}}}\n"
-    if theme_mode == "light":
-        return f":root {{\n{light_vars}\n    color-scheme: light;\n}}\n"
-    return (
-        f":root {{\n{light_vars}\n    color-scheme: light dark;\n}}\n"
-        f"@media (prefers-color-scheme: dark) {{\n"
-        f"    :root {{\n{dark_vars}\n{_DARK_SURFACE_OVERRIDES}}}\n"
-        f"}}\n"
-    )
+        extra_css = f":root {{\n{dark_extra}\n{_DARK_SURFACE_OVERRIDES}}}\n"
+    elif theme_mode == "light":
+        extra_css = f":root {{\n{light_extra}\n    color-scheme: light;\n}}\n"
+    else:
+        extra_css = (
+            f":root {{\n{light_extra}\n    color-scheme: light dark;\n}}\n"
+            f"@media (prefers-color-scheme: dark) {{\n"
+            f"    :root {{\n{dark_extra}\n{_DARK_SURFACE_OVERRIDES}}}\n"
+            f"}}\n"
+        )
+
+    return f"{platform_css}\n{extra_css}"
 
 
 def _get_base_css() -> str:
     """Return base design CSS, stripping external Google Fonts when AIRGAPPED_MODE=true."""
-    airgapped = os.getenv("AIRGAPPED_MODE", "false").strip().lower() == "true"
-    if not airgapped:
+    if not is_airgapped_mode():
         return DESIGN_CSS
     stripped = _GOOGLE_FONTS_RE.sub("", DESIGN_CSS)
     return f"{stripped}\n{_LOCAL_FONTS_CSS}"
@@ -410,3 +356,24 @@ def render_css() -> None:
         + "})();</script>",
         height=0,
     )
+
+
+__all__ = [
+    "BRAND_TOKEN_KEYS",
+    "DEFAULT_BRAND_PROFILE",
+    "DEFAULT_DARK_TOKENS",
+    "DEFAULT_LIGHT_TOKENS",
+    "DESIGN_CSS",
+    "VALID_THEME_MODES",
+    "VIS_WIDE_CSS",
+    "build_brand_theme_css",
+    "clear_brand_profile_cache",
+    "contrast_ratio",
+    "get_active_brand_profile",
+    "get_theme_mode",
+    "is_airgapped_mode",
+    "relative_luminance",
+    "render_css",
+    "set_theme_mode",
+    "validate_palette_contrast",
+]

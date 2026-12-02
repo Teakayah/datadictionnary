@@ -1,7 +1,7 @@
 {{- $dictionary := index .Values "data-dictionary" -}}
 {{- $portal := index .Values "data-portal" -}}
 {{- if eq .Values.profile "production" -}}
-  {{- if or (ne $dictionary.config.environment "production") (ne $portal.app.environment "production") $dictionary.config.features.enableMockAuth $dictionary.config.features.demoData $portal.app.enableMockAuth $portal.app.demoData -}}
+  {{- if or (ne $dictionary.environment "production") (ne $portal.app.environment "production") $dictionary.auth.enableMockAuth (eq (index $dictionary.config "DEMO_DATA") "true") $portal.app.enableMockAuth $portal.app.demoData -}}
     {{- fail "production requires live configuration for both applications" -}}
   {{- end -}}
   {{- range $name, $image := dict "data-dictionary" $dictionary.image "data-portal" $portal.image -}}

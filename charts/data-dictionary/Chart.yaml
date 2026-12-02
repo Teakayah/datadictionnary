@@ -1,6 +1,6 @@
 apiVersion: v2
 name: data-dictionary
-description: Permission-filtered, search-first business data dictionary for Databricks Unity Catalog (Streamlit UI, FastAPI/MCP API, Redis cache, and sidecar sync worker).
+description: Permission-filtered, search-first business data dictionary for Databricks Unity Catalog (thin wrapper over platform-app library chart).
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -11,8 +11,12 @@ keywords:
   - streamlit
   - fastapi
   - mcp
-home: https://github.com/org/data-dictionary
+home: https://github.com/Teakayah/datadictionnary
 sources:
-  - https://github.com/org/data-dictionary
+  - https://github.com/Teakayah/datadictionnary
 maintainers:
   - name: Data Engineering
+dependencies:
+  - name: platform-app
+    version: 0.1.0
+    repository: "file://../../../data-platform-common/charts/platform-app"

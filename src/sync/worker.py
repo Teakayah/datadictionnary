@@ -27,15 +27,20 @@ WORKER_HEARTBEAT_KEY = "worker_heartbeat"
 
 
 def _read_setting(key: str, default: str = "") -> str:
-    """Read a single key from user_data.site_settings.
+    """Read a single key from site_settings (write-behind overlay or DuckDB)."""
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
 
-    Args:
-        key (str): The configuration key to read.
-        default (str): The fallback value if the key is not found or DB is unavailable.
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("site_settings", pk_value=key)
+                if rows and rows[0].get("value") is not None:
+                    return str(rows[0]["value"])
+        except Exception as exc:
+            log.warning("Could not read write-behind site_settings[%s]: %s", key, exc)
+        return default
 
-    Returns:
-        str: The value from the database, or the default value.
-    """
     if not _duckdb_available():
         return default
     try:

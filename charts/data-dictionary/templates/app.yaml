@@ -1,0 +1,31 @@
+{{- $vals := deepCopy .Values -}}
+{{- $port := int (default 8501 .Values.app.port) -}}
+{{- $_ := set $vals "replicas" (default 2 .Values.app.replicas) -}}
+{{- $_ := set $vals "service" (dict "enabled" true "type" "ClusterIP" "port" $port "targetPort" $port) -}}
+{{- if .Values.app.hpa -}}
+{{- $_ := set $vals "hpa" .Values.app.hpa -}}
+{{- end -}}
+{{- $cmd := list "streamlit" "run" "app.py" (printf "--server.port=%d" $port) "--server.address=0.0.0.0" "--server.headless=true" -}}
+{{- if .Values.app.baseUrlPath -}}
+{{- $cmd = append $cmd (printf "--server.baseUrlPath=%s" .Values.app.baseUrlPath) -}}
+{{- end -}}
+{{- $healthPath := "/_stcore/health" -}}
+{{- if .Values.app.baseUrlPath -}}
+{{- $healthPath = printf "/%s/_stcore/health" .Values.app.baseUrlPath -}}
+{{- end -}}
+{{- $ctx := dict "Chart" .Chart "Release" .Release "Values" $vals "Capabilities" .Capabilities "Template" .Template "component" "app" "port" $port "command" $cmd "livenessPath" $healthPath "readinessPath" $healthPath -}}
+{{- include "platform-app.deployment" $ctx }}
+---
+{{- include "platform-app.service" $ctx }}
+{{- if $vals.hpa.enabled }}
+---
+{{- include "platform-app.hpa" $ctx }}
+{{- end }}
+{{- if $vals.pdb.enabled }}
+---
+{{- include "platform-app.pdb" $ctx }}
+{{- end }}
+{{- if $vals.ingress.enabled }}
+---
+{{- include "platform-app.ingress" $ctx }}
+{{- end }}

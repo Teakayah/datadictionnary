@@ -1,4 +1,4 @@
-"""Tests for HA Helm schema guards, Redis auth/TLS templates, and K8s manifests."""
+"""Tests for platform-app HA Helm schema guards and Redis auth/TLS/AOF templates."""
 from __future__ import annotations
 
 import copy
@@ -22,50 +22,58 @@ def _load_values() -> dict:
     return yaml.safe_load((CHART_DIR / "values.yaml").read_text(encoding="utf-8"))
 
 
-def test_schema_rejects_multi_replica_app_with_duckdb():
-    schema = _load_schema()
-    values = _load_values()
-    values["app"]["replicas"] = 2
-    values["config"]["userDataBackend"] = "duckdb"
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(instance=values, schema=schema)
+def test_raw_k8s_directory_removed():
+    assert not K8S_DIR.exists(), "Raw k8s/ manifests must be deleted in favor of charts/data-dictionary/"
 
 
-def test_schema_rejects_replica_count_gt_1_with_duckdb():
-    schema = _load_schema()
-    values = _load_values()
-    values["replicaCount"] = 2
-    values["config"]["userDataBackend"] = "duckdb"
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(instance=values, schema=schema)
-
-
-def test_schema_allows_multi_replica_with_postgres_backend():
+def test_schema_enforces_sync_worker_single_replica():
     schema = _load_schema()
     values = copy.deepcopy(_load_values())
-    values["app"]["replicas"] = 2
-    values["replicaCount"] = 2
-    values["config"]["userDataBackend"] = "postgres"
-    jsonschema.validate(instance=values, schema=schema)
+    values["syncWorker"]["replicas"] = 2
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=values, schema=schema)
 
 
-def test_helm_redis_template_configures_requirepass_and_tls():
-    tpl = (CHART_DIR / "templates" / "deployment-redis.yaml").read_text(encoding="utf-8")
+def test_schema_enforces_redis_auth_aof_and_prod_tls():
+    schema = _load_schema()
+
+    no_auth = copy.deepcopy(_load_values())
+    no_auth["redis"]["auth"]["enabled"] = False
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=no_auth, schema=schema)
+
+    no_aof = copy.deepcopy(_load_values())
+    no_aof["redis"]["persistence"]["appendonly"] = False
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=no_aof, schema=schema)
+
+    no_tls_prod = copy.deepcopy(_load_values())
+    no_tls_prod["environment"] = "production"
+    no_tls_prod["redis"]["tls"]["enabled"] = False
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=no_tls_prod, schema=schema)
+
+
+def test_schema_forbids_env_from_and_root_containers():
+    schema = _load_schema()
+
+    with_env_from = copy.deepcopy(_load_values())
+    with_env_from["envFrom"] = [{"secretRef": {"name": "dd-secrets"}}]
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=with_env_from, schema=schema)
+
+    root_ctx = copy.deepcopy(_load_values())
+    root_ctx["securityContext"]["runAsNonRoot"] = False
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=root_ctx, schema=schema)
+
+
+def test_helm_redis_template_configures_requirepass_aof_and_tls():
+    tpl = (CHART_DIR / "templates" / "redis.yaml").read_text(encoding="utf-8")
+    assert "--appendonly" in tpl
     assert "--requirepass" in tpl
     assert "REDIS_PASSWORD" in tpl
     assert "--tls-port" in tpl
     assert "--tls-cert-file" in tpl
     assert "--tls-key-file" in tpl
     assert "--tls-ca-cert-file" in tpl
-
-
-def test_k8s_redis_and_secret_include_auth_and_postgres_placeholders():
-    redis_dep = yaml.safe_load((K8S_DIR / "deployment-redis.yaml").read_text(encoding="utf-8"))
-    container = redis_dep["spec"]["template"]["spec"]["containers"][0]
-    assert "--requirepass" in container["args"]
-    assert "$(REDIS_PASSWORD)" in container["args"]
-    assert any(e["name"] == "REDIS_PASSWORD" for e in container["env"])
-
-    secret = yaml.safe_load((K8S_DIR / "secret.yaml").read_text(encoding="utf-8"))
-    assert "REDIS_PASSWORD" in secret["data"]
-    assert "POSTGRES_DSN" in secret["data"]

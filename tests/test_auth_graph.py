@@ -18,11 +18,12 @@ Coverage:
 
 from __future__ import annotations
 
+import json
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
+import httpx
 import pytest
-import requests
 
 
 # ── has_groups_overage ───────────────────────────────────────────────────────
@@ -75,55 +76,64 @@ def _clear_cache_between_tests():
     ag.clear_groups_cache()
 
 
-def _resp(status: int, payload: dict) -> MagicMock:
-    """Build a fake requests.Response."""
-    r = MagicMock(spec=requests.Response)
-    r.status_code = status
-    r.json.return_value = payload
-    if status >= 400:
-        r.raise_for_status.side_effect = requests.HTTPError(f"HTTP {status}")
-    else:
-        r.raise_for_status.return_value = None
-    return r
+def _mock_graph_client(handler):
+    """Build an httpx.Client backed by MockTransport and return a patcher for create_sync_client."""
+    def _factory(**kwargs):
+        return httpx.Client(transport=httpx.MockTransport(handler), timeout=kwargs.get("timeout", 15))
+    return patch("src.auth_graph.create_sync_client", side_effect=_factory)
 
 
 class TestFetchMemberGroups:
     def test_success_returns_value_list(self):
         from src.auth_graph import fetch_member_groups
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {"value": ["g1", "g2", "g3"]})
+        recorded = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            recorded.append(request)
+            return httpx.Response(200, json={"value": ["g1", "g2", "g3"]})
+
+        with _mock_graph_client(_handler):
             result = fetch_member_groups("tok", "user-oid-1")
         assert result == ["g1", "g2", "g3"]
-        r.post.assert_called_once()
-        # Verify the POST body and auth header.
-        kwargs = r.post.call_args.kwargs
-        assert kwargs["json"] == {"securityEnabledOnly": True}
-        assert kwargs["headers"]["Authorization"] == "Bearer tok"
+        assert len(recorded) == 1
+        assert recorded[0].method == "POST"
+        assert json.loads(recorded[0].content) == {"securityEnabledOnly": True}
+        assert recorded[0].headers["Authorization"] == "Bearer tok"
 
     def test_pagination_follows_next_link(self):
         from src.auth_graph import fetch_member_groups
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {
-                "value": ["g1", "g2"],
-                "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page2",
-            })
-            r.get.side_effect = [
-                _resp(200, {
+        recorded = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            recorded.append((request.method, str(request.url)))
+            if request.method == "POST":
+                return httpx.Response(200, json={
+                    "value": ["g1", "g2"],
+                    "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page2",
+                })
+            if str(request.url).endswith("$page2"):
+                return httpx.Response(200, json={
                     "value": ["g3", "g4"],
                     "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page3",
-                }),
-                _resp(200, {"value": ["g5"]}),
-            ]
+                })
+            return httpx.Response(200, json={"value": ["g5"]})
+
+        with _mock_graph_client(_handler):
             result = fetch_member_groups("tok", "user-oid-2")
         assert result == ["g1", "g2", "g3", "g4", "g5"]
-        assert r.post.call_count == 1
-        assert r.get.call_count == 2
+        assert len(recorded) == 3
+        assert recorded[0][0] == "POST"
+        assert recorded[1][0] == "GET"
+        assert recorded[2][0] == "GET"
 
     def test_5xx_returns_empty_and_logs_warning(self, caplog):
         from src.auth_graph import fetch_member_groups
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, json={"error": "down"})
+
         with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
-            with patch("src.auth_graph.requests") as r:
-                r.post.return_value = _resp(503, {"error": "down"})
+            with _mock_graph_client(_handler):
                 result = fetch_member_groups("tok", "user-oid-3")
         assert result == []  # fail-closed
         assert any("Failed to fetch groups" in rec.message for rec in caplog.records)
@@ -131,18 +141,24 @@ class TestFetchMemberGroups:
     def test_403_returns_empty_and_logs_warning(self, caplog):
         """Missing User.Read scope → 403 → empty (no silent grant)."""
         from src.auth_graph import fetch_member_groups
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, json={"error": {"code": "Forbidden"}})
+
         with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
-            with patch("src.auth_graph.requests") as r:
-                r.post.return_value = _resp(403, {"error": {"code": "Forbidden"}})
+            with _mock_graph_client(_handler):
                 result = fetch_member_groups("tok", "user-oid-4")
         assert result == []
         assert any("Failed to fetch groups" in rec.message for rec in caplog.records)
 
     def test_network_error_returns_empty(self, caplog):
         from src.auth_graph import fetch_member_groups
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("dns", request=request)
+
         with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
-            with patch("src.auth_graph.requests") as r:
-                r.post.side_effect = requests.ConnectionError("dns")
+            with _mock_graph_client(_handler):
                 result = fetch_member_groups("tok", "user-oid-5")
         assert result == []
         assert any("dns" in rec.message for rec in caplog.records)
@@ -158,21 +174,24 @@ class TestFetchMemberGroups:
 
     def test_cache_hit_within_ttl(self):
         from src.auth_graph import fetch_member_groups
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {"value": ["g1"]})
+        calls = {"n": 0}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(200, json={"value": ["g1"]})
+
+        with _mock_graph_client(_handler):
             first = fetch_member_groups("tok", "user-oid-cache")
             second = fetch_member_groups("tok", "user-oid-cache")
         assert first == ["g1"]
         assert second == ["g1"]
-        # Only one Graph call — second was cached.
-        assert r.post.call_count == 1
+        assert calls["n"] == 1
 
     def test_cache_miss_after_ttl_expiry(self):
         from src.auth_graph import fetch_member_groups
         import src.auth_graph as ag
 
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {"value": ["g1"]})
+        with _mock_graph_client(lambda req: httpx.Response(200, json={"value": ["g1"]})):
             fetch_member_groups("tok", "user-oid-ttl")
 
         # Force the cache entry to be older than the TTL.
@@ -180,29 +199,37 @@ class TestFetchMemberGroups:
             ts, groups = ag._GROUPS_CACHE["user-oid-ttl"]
             ag._GROUPS_CACHE["user-oid-ttl"] = (ts - ag.GROUPS_TTL_S - 1, groups)
 
-        with patch("src.auth_graph.requests") as r2:
-            r2.post.return_value = _resp(200, {"value": ["g1", "g2"]})
+        calls = {"n": 0}
+
+        def _handler2(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(200, json={"value": ["g1", "g2"]})
+
+        with _mock_graph_client(_handler2):
             result = fetch_member_groups("tok", "user-oid-ttl")
         assert result == ["g1", "g2"]
-        assert r2.post.call_count == 1
+        assert calls["n"] == 1
 
     def test_empty_oid_skips_cache(self):
         """Without an OID we still query Graph but never cache the result."""
         from src.auth_graph import fetch_member_groups
         import src.auth_graph as ag
 
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {"value": ["g1"]})
+        calls = {"n": 0}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(200, json={"value": ["g1"]})
+
+        with _mock_graph_client(_handler):
             fetch_member_groups("tok", "")
             fetch_member_groups("tok", "")
-        # Both calls hit Graph (no cache key without OID).
-        assert r.post.call_count == 2
+        assert calls["n"] == 2
         assert ag._GROUPS_CACHE == {}
 
     def test_returns_empty_list_when_value_missing(self):
         from src.auth_graph import fetch_member_groups
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {})
+        with _mock_graph_client(lambda req: httpx.Response(200, json={})):
             result = fetch_member_groups("tok", "user-oid-empty")
         assert result == []
 
@@ -210,22 +237,24 @@ class TestFetchMemberGroups:
 class TestClearGroupsCache:
     def test_clear_specific_oid(self):
         from src.auth_graph import clear_groups_cache, fetch_member_groups
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {"value": ["g1"]})
+        calls = {"n": 0}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(200, json={"value": ["g1"]})
+
+        with _mock_graph_client(_handler):
             fetch_member_groups("tok", "u1")
             fetch_member_groups("tok", "u2")
             n = clear_groups_cache("u1")
-            # Only u1 was dropped — u2 still cached, u1 must re-fetch.
             fetch_member_groups("tok", "u2")  # cache hit, no new POST
             fetch_member_groups("tok", "u1")  # cache miss → POST
         assert n == 1
-        # 2 initial fetches + 1 re-fetch for u1 = 3 total POSTs.
-        assert r.post.call_count == 3
+        assert calls["n"] == 3
 
     def test_clear_all_with_no_oid_arg(self):
         from src.auth_graph import clear_groups_cache, fetch_member_groups
-        with patch("src.auth_graph.requests") as r:
-            r.post.return_value = _resp(200, {"value": ["g1"]})
+        with _mock_graph_client(lambda req: httpx.Response(200, json={"value": ["g1"]})):
             fetch_member_groups("tok", "u1")
             fetch_member_groups("tok", "u2")
             fetch_member_groups("tok", "u3")
@@ -293,65 +322,73 @@ class TestResolveUserGroups:
 
     def test_pagination_caps_at_100_pages(self, caplog):
         from src.auth_graph import fetch_member_groups
-        with caplog.at_level(logging.ERROR, logger="src.auth_graph"):
-            with patch("src.auth_graph.requests") as r:
-                r.post.return_value = _resp(200, {
+        counts = {"post": 0, "get": 0}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                counts["post"] += 1
+                return httpx.Response(200, json={
                     "value": ["g1"],
                     "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page1",
                 })
-                # Always return a *new* nextLink to simulate an infinite loop
-                # without triggering the duplicate URL safeguard.
-                def mock_get(url, *args, **kwargs):
-                    # extract the page number from url to generate the next one
-                    # url is like https://graph.microsoft.com/v1.0/$page1
-                    page = int(url.split("$page")[-1])
-                    return _resp(200, {
-                        "value": ["g_next"],
-                        "@odata.nextLink": f"https://graph.microsoft.com/v1.0/$page{page + 1}",
-                    })
-                r.get.side_effect = mock_get
+            counts["get"] += 1
+            page = int(str(request.url).split("$page")[-1])
+            return httpx.Response(200, json={
+                "value": ["g_next"],
+                "@odata.nextLink": f"https://graph.microsoft.com/v1.0/$page{page + 1}",
+            })
 
+        with caplog.at_level(logging.ERROR, logger="src.auth_graph"):
+            with _mock_graph_client(_handler):
                 result = fetch_member_groups("tok", "user-oid-loop")
 
-        # 1 from post + 100 from get loops = 101 total items
         assert len(result) == 101
-        assert r.post.call_count == 1
-        assert r.get.call_count == 100
+        assert counts["post"] == 1
+        assert counts["get"] == 100
         assert any("returned >100 pages" in rec.message for rec in caplog.records)
 
     def test_pagination_breaks_on_duplicate_url(self, caplog):
         from src.auth_graph import fetch_member_groups
-        with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
-            with patch("src.auth_graph.requests") as r:
-                r.post.return_value = _resp(200, {
+        counts = {"post": 0, "get": 0}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                counts["post"] += 1
+                return httpx.Response(200, json={
                     "value": ["g1"],
                     "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page1",
                 })
-                # Always return the exact same nextLink to simulate a buggy server
-                r.get.return_value = _resp(200, {
-                    "value": ["g_next"],
-                    "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page1",
-                })
+            counts["get"] += 1
+            return httpx.Response(200, json={
+                "value": ["g_next"],
+                "@odata.nextLink": "https://graph.microsoft.com/v1.0/$page1",
+            })
 
+        with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
+            with _mock_graph_client(_handler):
                 result = fetch_member_groups("tok", "user-oid-buggy-loop")
 
-        # 1 from post + 1 from the first get loop = 2 total items
-        # It breaks on the second get loop iteration because it sees the same URL
         assert len(result) == 2
-        assert r.post.call_count == 1
-        assert r.get.call_count == 1
+        assert counts["post"] == 1
+        assert counts["get"] == 1
         assert any("duplicate @odata.nextLink" in rec.message for rec in caplog.records)
 
     def test_pagination_aborts_on_untrusted_next_link(self, caplog):
         from src.auth_graph import fetch_member_groups
+        get_urls = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                get_urls.append(str(request.url))
+            return httpx.Response(200, json={
+                "value": ["g1"],
+                "@odata.nextLink": "https://attacker.example.com/steal",
+            })
+
         with caplog.at_level(logging.WARNING, logger="src.auth_graph"):
-            with patch("src.auth_graph.requests") as r:
-                r.post.return_value = _resp(200, {
-                    "value": ["g1"],
-                    "@odata.nextLink": "https://attacker.example.com/steal",
-                })
+            with _mock_graph_client(_handler):
                 result = fetch_member_groups("secret-token", "user-oid-ssrf")
 
         assert result == ["g1"]
-        r.get.assert_not_called()
+        assert get_urls == []
         assert any("Refusing untrusted @odata.nextLink" in rec.message for rec in caplog.records)

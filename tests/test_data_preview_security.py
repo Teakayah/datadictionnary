@@ -123,7 +123,7 @@ def test_render_data_sample_prod_never_executes_raw_sql_when_disabled(monkeypatc
         render_data_sample("main.fin.select_ok")
 
     with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.fin.select_ok"}), \
-         patch("src.ui.cards.detail.requests.post") as mock_post:
+         patch("src.ui.cards.detail.httpx.post") as mock_post:
         at = AppTest.from_function(app).run()
 
     mock_post.assert_not_called()
@@ -154,7 +154,7 @@ def test_render_data_sample_prod_forwards_caller_token_without_logging_secrets(m
 
     with caplog.at_level(logging.DEBUG), \
          patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.fin.select_ok"}), \
-         patch("src.ui.cards.detail.requests.post", return_value=mock_resp) as mock_post:
+         patch("src.ui.cards.detail.httpx.post", return_value=mock_resp) as mock_post:
         at = AppTest.from_function(app).run()
 
     mock_post.assert_called_once_with(
@@ -189,7 +189,7 @@ def test_render_data_sample_prod_403_returns_unauthorized(monkeypatch):
     mock_resp.status_code = 403
 
     with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.fin.select_ok"}), \
-         patch("src.ui.cards.detail.requests.post", return_value=mock_resp):
+         patch("src.ui.cards.detail.httpx.post", return_value=mock_resp):
         at = AppTest.from_function(app).run()
 
     assert len(at.dataframe) == 0

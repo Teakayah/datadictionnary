@@ -30,11 +30,12 @@ import logging
 import threading
 import time
 
-import requests
+from platform_core.auth import GRAPH_URL_PREFIX
+from platform_core.http_client import create_sync_client
 
 log = logging.getLogger(__name__)
 
-GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+GRAPH_BASE = f"{GRAPH_URL_PREFIX}v1.0"
 GROUPS_TTL_S = 3600
 _GRAPH_TIMEOUT_S = 15
 
@@ -110,39 +111,40 @@ def _call_get_member_objects(access_token: str) -> list[str]:
     body = {"securityEnabledOnly": True}
 
     # First page: POST.
-    resp = requests.post(
-        f"{GRAPH_BASE}/me/getMemberObjects",
-        headers=headers, json=body, timeout=_GRAPH_TIMEOUT_S,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    out: list[str] = list(data.get("value", []))
-    next_url = data.get("@odata.nextLink") or ""
-
-    # Subsequent pages: GET against the URL Graph returned. Cap iterations
-    # to strictly bound pagination and prevent infinite loops.
-    seen_urls = set()
-    page_count = 0
-
-    while next_url and next_url != "None":
-        if not next_url.startswith("https://graph.microsoft.com/"):
-            log.warning("Refusing untrusted @odata.nextLink URL: %s", next_url)
-            break
-        page_count += 1
-        # so a buggy server can't loop us forever
-        if page_count > 100:
-            log.error("Graph groups API returned >100 pages, truncating.")
-            break
-
-        if next_url in seen_urls:
-            log.warning("Buggy server returned duplicate @odata.nextLink — breaking loop.")
-            break
-        seen_urls.add(next_url)
-        resp = requests.get(next_url, headers=headers, timeout=_GRAPH_TIMEOUT_S)
+    with create_sync_client(timeout=_GRAPH_TIMEOUT_S) as client:
+        resp = client.post(
+            f"{GRAPH_BASE}/me/getMemberObjects",
+            headers=headers, json=body,
+        )
         resp.raise_for_status()
         data = resp.json()
-        out.extend(data.get("value", []))
+        out: list[str] = list(data.get("value", []))
         next_url = data.get("@odata.nextLink") or ""
+
+        # Subsequent pages: GET against the URL Graph returned. Cap iterations
+        # to strictly bound pagination and prevent infinite loops.
+        seen_urls = set()
+        page_count = 0
+
+        while next_url and next_url != "None":
+            if not next_url.startswith(GRAPH_URL_PREFIX):
+                log.warning("Refusing untrusted @odata.nextLink URL: %s", next_url)
+                break
+            page_count += 1
+            # so a buggy server can't loop us forever
+            if page_count > 100:
+                log.error("Graph groups API returned >100 pages, truncating.")
+                break
+
+            if next_url in seen_urls:
+                log.warning("Buggy server returned duplicate @odata.nextLink — breaking loop.")
+                break
+            seen_urls.add(next_url)
+            resp = client.get(next_url, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+            out.extend(data.get("value", []))
+            next_url = data.get("@odata.nextLink") or ""
 
     return out
 

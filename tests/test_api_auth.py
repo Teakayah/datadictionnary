@@ -1,10 +1,10 @@
 """Tests for src/api/auth.py.
 
 Coverage:
-  - validate_token: happy path returns AuthenticatedUser with inline groups
+  - validate_token: happy path returns AuthenticatedUser with inline groups (PyJWT RS256)
   - validate_token: groups overage path calls _fetch_groups_graph
-  - validate_token: JWTError from jose is re-raised as ValueError
-  - validate_token: wrong audience raises ValueError
+  - validate_token: InvalidTokenError / AuthError from PyJWT/EntraJWTValidator raises ValueError
+  - validate_token: wrong audience / expired token raises ValueError
   - JWKS cache: second call within TTL skips re-fetch
   - _fetch_groups_graph: uses Redis cache on second call (no Graph HTTP)
   - _fetch_groups_graph: returns empty list on Graph 4xx error
@@ -14,18 +14,46 @@ Coverage:
 from __future__ import annotations
 
 import asyncio
+import base64
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
-from jose import JWTError
+from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 import src.api.auth as auth_mod
-from src.api.auth import AuthenticatedUser, _fetch_groups_graph, validate_token
+from src.api.auth import AuthenticatedUser, _fetch_groups_graph, reset_jwks_cache, validate_token
 
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def _b64_uint(n: int) -> str:
+    return base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+
+
+def _make_rsa_keypair(kid: str = "1"):
+    key = rsa.generate_private_key(65537, 2048, default_backend())
+    pub = key.public_key().public_numbers()
+    jwks = {
+        "keys": [
+            {
+                "kty": "RSA",
+                "use": "sig",
+                "alg": "RS256",
+                "kid": kid,
+                "n": _b64_uint(pub.n),
+                "e": _b64_uint(pub.e),
+            }
+        ]
+    }
+    return key, jwks
+
+
+_TEST_KEY, _TEST_JWKS = _make_rsa_keypair("1")
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -35,18 +63,44 @@ def _set_mock_auth_env(monkeypatch, enable: bool):
     monkeypatch.setenv("ENVIRONMENT", "development" if enable else "production")
 
 
-FAKE_CLAIMS = {
-    "oid": "user-oid-123",
-    "preferred_username": "user@example.com",
-    "name": "Test User",
-    "groups": ["group-a", "group-b"],
-}
+def _make_claims(**overrides):
+    claims = {
+        "oid": "user-oid-123",
+        "sub": "user-oid-123",
+        "tid": "test-tenant-id",
+        "aud": "test-client-id",
+        "iss": "https://login.microsoftonline.com/test-tenant-id/v2.0",
+        "exp": int(time.time()) + 3600,
+        "iat": int(time.time()),
+        "preferred_username": "user@example.com",
+        "name": "Test User",
+        "groups": ["group-a", "group-b"],
+    }
+    claims.update(overrides)
+    return claims
 
-FAKE_JWKS = {"keys": [{"kty": "RSA", "kid": "1"}]}
+
+def _sign_token(claims: dict, *, key=_TEST_KEY, kid: str = "1", algorithm: str = "RS256") -> str:
+    return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": kid})
 
 
-def _mock_jwks():
-    return AsyncMock(return_value=FAKE_JWKS)
+def _mock_jwks_http(jwks_payload: dict | list[dict]):
+    """Patch httpx.AsyncClient to serve JWKS responses cleanly via EntraJWTValidator."""
+    responses = jwks_payload if isinstance(jwks_payload, list) else [jwks_payload]
+    call_idx = {"i": 0}
+
+    async def _fake_get(url, **kw):
+        idx = min(call_idx["i"], len(responses) - 1)
+        call_idx["i"] += 1
+        resp = MagicMock()
+        resp.json.return_value = responses[idx]
+        resp.raise_for_status = MagicMock()
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.get = AsyncMock(side_effect=_fake_get)
+    mock_client.aclose = AsyncMock()
+    return mock_client, call_idx
 
 
 # ── _validate_auth_config ─────────────────────────────────────────────────────
@@ -78,15 +132,16 @@ class TestValidateAuthConfig:
 
 class TestValidateToken:
     def setup_method(self):
-        # Reset JWKS cache between tests
-        auth_mod._jwks_cache = {}
-        auth_mod._jwks_fetched_at = 0.0
+        reset_jwks_cache()
 
     def test_happy_path_inline_groups(self, monkeypatch):
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
         monkeypatch.setenv("API_AUDIENCE", "test-client-id")
-        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
-             patch("src.api.auth.jwt.decode", return_value=FAKE_CLAIMS):
-            user = _run(validate_token("fake-token"))
+        token = _sign_token(_make_claims())
+        mock_client, _ = _mock_jwks_http(_TEST_JWKS)
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
+            user = _run(validate_token(token))
 
         assert isinstance(user, AuthenticatedUser)
         assert user.oid == "user-oid-123"
@@ -95,19 +150,26 @@ class TestValidateToken:
         assert user.groups == ["group-a", "group-b"]
 
     def test_falls_back_to_email_claim(self, monkeypatch):
-        claims = {**FAKE_CLAIMS}
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
+        monkeypatch.setenv("API_AUDIENCE", "test-client-id")
+        claims = _make_claims(email="via-email@example.com")
         del claims["preferred_username"]
-        claims["email"] = "via-email@example.com"
-        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
-             patch("src.api.auth.jwt.decode", return_value=claims):
-            user = _run(validate_token("token"))
+        token = _sign_token(claims)
+        mock_client, _ = _mock_jwks_http(_TEST_JWKS)
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
+            user = _run(validate_token(token))
         assert user.email == "via-email@example.com"
 
     def test_jwt_error_raises_value_error(self, monkeypatch):
-        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
-             patch("src.api.auth.jwt.decode", side_effect=JWTError("expired")):
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
+        monkeypatch.setenv("API_AUDIENCE", "test-client-id")
+        expired_token = _sign_token(_make_claims(exp=int(time.time()) - 60))
+        mock_client, _ = _mock_jwks_http(_TEST_JWKS)
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
             with pytest.raises(ValueError, match="Invalid token"):
-                _run(validate_token("bad-token"))
+                _run(validate_token(expired_token))
 
     def test_mock_auth_returns_mock_user(self, monkeypatch):
         _set_mock_auth_env(monkeypatch, True)
@@ -150,28 +212,31 @@ class TestValidateToken:
             _run(validate_token("token"))
 
     def test_groups_overage_calls_fetch_graph(self, monkeypatch):
-        overage_claims = {
-            "oid": "oid-1",
-            "preferred_username": "u@example.com",
-            "name": "U",
-            "_claim_names": {"groups": "src1"},
-            # no "groups" key — overage
-        }
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
+        monkeypatch.setenv("API_AUDIENCE", "test-client-id")
+        overage_claims = _make_claims(oid="oid-1", _claim_names={"groups": "src1"})
+        del overage_claims["groups"]
+        token = _sign_token(overage_claims)
+        mock_client, _ = _mock_jwks_http(_TEST_JWKS)
         fetch_mock = AsyncMock(return_value=["grp-1", "grp-2"])
-        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
-             patch("src.api.auth.jwt.decode", return_value=overage_claims), \
+        with patch("platform_core.auth.create_async_client", return_value=mock_client), \
              patch.object(auth_mod, "_fetch_groups_graph", fetch_mock):
-            user = _run(validate_token("token"))
+            user = _run(validate_token(token))
 
-        fetch_mock.assert_awaited_once_with("token", "oid-1")
+        fetch_mock.assert_awaited_once_with(token, "oid-1")
         assert user.groups == ["grp-1", "grp-2"]
 
     def test_no_groups_no_overage_returns_empty_groups(self, monkeypatch):
-        claims = {**FAKE_CLAIMS}
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
+        monkeypatch.setenv("API_AUDIENCE", "test-client-id")
+        claims = _make_claims()
         del claims["groups"]  # no groups, no _claim_names
-        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
-             patch("src.api.auth.jwt.decode", return_value=claims):
-            user = _run(validate_token("token"))
+        token = _sign_token(claims)
+        mock_client, _ = _mock_jwks_http(_TEST_JWKS)
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
+            user = _run(validate_token(token))
         assert user.groups == []
 
 
@@ -179,34 +244,20 @@ class TestValidateToken:
 
 class TestJwksCache:
     def setup_method(self):
-        auth_mod._jwks_cache = {}
-        auth_mod._jwks_fetched_at = 0.0
+        reset_jwks_cache()
 
     def test_second_call_within_ttl_skips_fetch(self, monkeypatch):
         """JWKS is only fetched once when the cache is warm."""
-        fetch_calls = []
+        _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
+        monkeypatch.setenv("API_AUDIENCE", "test-client-id")
+        token = _sign_token(_make_claims())
+        mock_client, call_idx = _mock_jwks_http(_TEST_JWKS)
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
+            _run(validate_token(token))
+            _run(validate_token(token))
 
-        async def _fake_get(url, **kw):
-            fetch_calls.append(url)
-            resp = MagicMock()
-            resp.json.return_value = FAKE_JWKS
-            resp.raise_for_status = MagicMock()
-            return resp
-
-        with patch("httpx.AsyncClient") as mock_client_cls:
-            mock_client_cls.return_value.__aenter__ = AsyncMock(
-                return_value=MagicMock(get=AsyncMock(side_effect=_fake_get))
-            )
-            mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-            _run(auth_mod._get_jwks())
-
-        # Warm the cache manually (simulate first call already done)
-        auth_mod._jwks_fetched_at = time.monotonic()
-
-        # A second call should use the cache
-        with patch("httpx.AsyncClient") as mock_no_call:
-            _run(auth_mod._get_jwks())
-            mock_no_call.assert_not_called()
+        assert call_idx["i"] == 1
 
 
 # ── _fetch_groups_graph ───────────────────────────────────────────────────────
@@ -364,51 +415,45 @@ class TestFetchGroupsGraph:
 
 class TestJwksRotationAndRoles:
     def setup_method(self):
-        auth_mod._jwks_cache = {}
-        auth_mod._jwks_fetched_at = 0.0
+        reset_jwks_cache()
 
     def test_jwks_kid_miss_triggers_single_force_refresh(self, monkeypatch):
-        from jose import jwt as jose_jwt
-        from cryptography.hazmat.primitives.asymmetric import rsa
-        from cryptography.hazmat.backends import default_backend
-        import base64
-
-        key = rsa.generate_private_key(65537, 2048, default_backend())
-        pub = key.public_key().public_numbers()
-
-        def _b64(n):
-            return base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
-
-        rotated_jwks = {
-            "keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "new-kid", "n": _b64(pub.n), "e": _b64(pub.e)}]
-        }
-        stale_jwks = {"keys": [{"kty": "RSA", "kid": "old-kid"}]}
+        old_key, old_jwks = _make_rsa_keypair("old-kid")
+        new_key, rotated_jwks = _make_rsa_keypair("new-kid")
 
         monkeypatch.setattr(auth_mod, "TENANT_ID", "t1")
-        monkeypatch.setattr(auth_mod, "ISSUER", "https://login.microsoftonline.com/t1/v2.0")
         monkeypatch.setenv("API_AUDIENCE", "aud1")
         _set_mock_auth_env(monkeypatch, False)
 
-        claims = {
-            "oid": "u1",
-            "preferred_username": "u@example.com",
-            "name": "U",
-            "aud": "aud1",
-            "iss": "https://login.microsoftonline.com/t1/v2.0",
-            "exp": int(time.time()) + 3600,
-            "iat": int(time.time()),
-            "groups": ["g1"],
-            "roles": ["service_operator"],
-        }
-        token = jose_jwt.encode(claims, key, algorithm="RS256", headers={"kid": "new-kid"})
+        old_token = _sign_token(
+            _make_claims(
+                tid="t1",
+                aud="aud1",
+                iss="https://login.microsoftonline.com/t1/v2.0",
+                roles=["operations_viewer"],
+            ),
+            key=old_key,
+            kid="old-kid",
+        )
+        new_token = _sign_token(
+            _make_claims(
+                tid="t1",
+                aud="aud1",
+                iss="https://login.microsoftonline.com/t1/v2.0",
+                roles=["service_operator"],
+            ),
+            key=new_key,
+            kid="new-kid",
+        )
 
-        get_jwks_mock = AsyncMock(side_effect=[stale_jwks, rotated_jwks])
-        with patch.object(auth_mod, "_get_jwks", get_jwks_mock):
-            user = _run(validate_token(token))
+        mock_client, call_idx = _mock_jwks_http([old_jwks, rotated_jwks])
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
+            u1 = _run(validate_token(old_token))
+            u2 = _run(validate_token(new_token))
 
-        assert get_jwks_mock.await_count == 2
-        assert get_jwks_mock.await_args_list[1].kwargs == {"force_refresh": True}
-        assert user.roles == ["service_operator"]
+        assert call_idx["i"] == 2
+        assert u1.roles == ["operations_viewer"]
+        assert u2.roles == ["service_operator"]
 
     @pytest.mark.parametrize(
         "token,expected_role",
@@ -431,10 +476,12 @@ class TestJwksRotationAndRoles:
 
     def test_admin_groups_env_grants_admin_role(self, monkeypatch):
         _set_mock_auth_env(monkeypatch, False)
+        monkeypatch.setattr(auth_mod, "TENANT_ID", "test-tenant-id")
         monkeypatch.setenv("ADMIN_GROUPS", "group-a")
         monkeypatch.setenv("API_AUDIENCE", "test-client-id")
-        with patch.object(auth_mod, "_get_jwks", _mock_jwks()), \
-             patch("src.api.auth.jwt.decode", return_value=FAKE_CLAIMS):
-            user = _run(validate_token("fake-token"))
+        token = _sign_token(_make_claims())
+        mock_client, _ = _mock_jwks_http(_TEST_JWKS)
+        with patch("platform_core.auth.create_async_client", return_value=mock_client):
+            user = _run(validate_token(token))
         assert "admin" in user.roles
         assert auth_mod.has_role(user, "service_operator") is True

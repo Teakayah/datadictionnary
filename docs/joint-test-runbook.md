@@ -17,7 +17,7 @@ Run each command from the repository named in the section using the shared Pytho
 |---|---|---|---|
 | **Portal frontend, API, branding, and accessibility** | Portal maintainer | `ENVIRONMENT=development`, `ENABLE_MOCK_AUTH=true`, `DEMO_DATA=true`, temp `USER_DATA_PATH`, Node.js 22+, Playwright Chromium | `build_frontend.mjs` + `node --check`, pytest results, EN/FR parity (`406` keys), WCAG 2.1 AA light/dark traces |
 | **Dictionary authorization, storage HA, UI, and catalog** | Dictionary maintainer | `ENVIRONMENT=development`, `ENABLE_MOCK_AUTH=true`, `DEMO_DATA=true`, `DUCKDB_PATH=:memory:`, `PostgresUserDataAdapter` fakes | `scripts/auto_ci.py` (pytest + `md_to_html.py` sync check), persona & grant matrix, `SELECT` vs `BROWSE` preview guard |
-| **Table Data API & export worker** | Data API maintainer | `WAREHOUSE_BACKEND=synthetic`, temp SQLite `STATE_DB_PATH`, `SyntheticUnityCatalogExecutor`, `openapi/v1.json` | Pytest results, `scripts/check_openapi_compat.py`, row-filter/PII-mask/cursor/export/worker/quota & K8s/Helm manifest checks |
+| **Table Data API and workers** | Data API maintainer | `WAREHOUSE_BACKEND=synthetic`, Redis, a temporary DuckDB snapshot, `SyntheticUnityCatalogExecutor`, `openapi/v1.json` | Pytest, OpenAPI compatibility, real-Redis replica coordination, and Helm rendering |
 | **Admin Console & cross-app integration** | Platform & Console maintainers | `ENVIRONMENTS_CONFIG`, temp `STATE_DB_PATH`, in-process `httpx.ASGITransport` across all 4 FastAPI apps, Playwright Chromium | Pytest results (`test_cross_app_integration.py` + unit/UI/manifest tests), `build_frontend.mjs`, EN/FR parity (`181` keys) |
 | **Joint & Full-Platform Compose / K8s** | Platform maintainer | Docker Engine (Linux containers) or Kubernetes cluster + `helm` + `kubectl`, `compose.full-platform.yml` | Source revisions/image digests, Compose/Helm logs, install/upgrade/rollback & smoke test outputs |
 | **Live Entra ID & Unity Catalog staging** | Identity & data platform maintainers | Staging Entra tenant app registrations, Databricks SQL Warehouse with UC row filters & masks, Azure APIM | Staging config, principal/dataset matrix, allowed/denied/revoked audit correlation IDs |
@@ -119,13 +119,13 @@ python scripts/check_demo_handoff_browser.py --portal http://localhost:8000
 
 ### Full 4-App Platform Stack (`compose.full-platform.yml`)
 
-Links `dd-seed`, `dd-redis`, `dd-api` (`:8080`), `dd-portal` (`:8000`), `dd-app` (`:8501`), `table-data-api` (`:8090`), `table-data-worker`, and `admin-console` (`:8010`) using `compose.environments.yaml` and non-secret development defaults:
+The joint Compose file includes the Dictionary and Portal, Table Data API on port 8090, its export and snapshot sync workers, and Admin Console. The API and its workers share a dedicated snapshot volume and use a service-specific Redis namespace.
 
 ```bash
 cd /Users/nicolasleclerc/github/datadictionnary-joint-demo
 docker compose -f compose.full-platform.yml up --build -d
 docker compose -f compose.full-platform.yml ps -a
-docker compose -f compose.full-platform.yml logs --tail 100 dd-portal dd-api dd-app table-data-api table-data-worker admin-console
+docker compose -f compose.full-platform.yml logs --tail 100 dd-portal dd-api dd-app table-data-api table-data-worker table-data-sync admin-console admin-console-ui admin-console-sync
 ```
 
 Localhost service endpoints:
@@ -133,7 +133,7 @@ Localhost service endpoints:
 - Data Dictionary UI: `http://localhost:8501`
 - Data Dictionary API: `http://localhost:8080/docs`
 - Table Data API & Swagger: `http://localhost:8090/docs`
-- Admin Console: `http://localhost:8010`
+- Admin Console Streamlit UI at `http://localhost:8010` and its API at `http://localhost:8011`.
 
 ---
 

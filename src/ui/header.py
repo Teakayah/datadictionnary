@@ -1,7 +1,8 @@
 """UI header and footer components.
 
-Contains the SVG brand constants and the render functions for the
-application's global header and footer.
+Delegates shared brand SVG marks, localized logo rendering, and guarded
+header observer JS to ``platform_ui.chrome`` while preserving Dictionary's
+navigation tabs, proxy buttons, and public API.
 
 Public API:
     LOGO_MARK_SVG  — inline SVG for the logo mark
@@ -19,6 +20,12 @@ import os
 import streamlit as st
 import streamlit.components.v1 as components
 
+from platform_ui.chrome import (
+    LOGO_MARK_SVG,
+    MS_LOGO_SVG,
+    build_brand_logo_html,
+    build_header_observer_js,
+)
 from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.i18n import t, set_locale, get_current_locale
 from src.ui.css import (
@@ -28,43 +35,10 @@ from src.ui.css import (
     set_theme_mode,
 )
 
-# ── Logo & icon SVGs (inlined to avoid Streamlit static-file serving issues) ──
-
-LOGO_MARK_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" height="30">
-  <rect x="4.5" y="6.5" width="55" height="51" rx="1" fill="#FAF7F0" stroke="#14110C" stroke-width="1.5"/>
-  <line x1="4.5" y1="19" x2="59.5" y2="19" stroke="#14110C" stroke-width="1.25"/>
-  <circle cx="11" cy="12.75" r="2.5" fill="#B8362A"/>
-  <line x1="10" y1="28" x2="54" y2="28" stroke="#C9C2B4" stroke-width="1.25"/>
-  <line x1="10" y1="36" x2="54" y2="36" stroke="#C9C2B4" stroke-width="1.25"/>
-  <line x1="10" y1="44" x2="40" y2="44" stroke="#C9C2B4" stroke-width="1.25"/>
-</svg>"""
-
-MS_LOGO_SVG = """<svg width="16" height="16" viewBox="0 0 23 23" fill="none">
-  <rect x="1" y="1" width="10" height="10" fill="#F25022"/>
-  <rect x="12" y="1" width="10" height="10" fill="#7FBA00"/>
-  <rect x="1" y="12" width="10" height="10" fill="#00A4EF"/>
-  <rect x="12" y="12" width="10" height="10" fill="#FFB900"/>
-</svg>"""
-
 
 def _build_brand_logo_html(profile: dict, locale: str) -> str:
     """Render company logo with localized alt text and graceful SVG fallback."""
-    logo_url = str(profile.get("logo_url") or "").strip()
-    if not logo_url:
-        return LOGO_MARK_SVG
-
-    alt_key = "logo_alt_fr" if locale == "fr" else "logo_alt_en"
-    alt_text = str(
-        profile.get(alt_key)
-        or profile.get("logo_alt_en")
-        or profile.get("company_name")
-        or t("common.app_title")
-    )
-    return (
-        f'<img src="{_html.escape(logo_url)}" alt="{_html.escape(alt_text)}" '
-        f'class="dd-brand-logo" style="height:30px;width:auto;max-width:120px;object-fit:contain;" />'
-        f'<span class="dd-brand-logo-fallback" style="display:none;align-items:center;">{LOGO_MARK_SVG}</span>'
-    )
+    return build_brand_logo_html(profile, locale=locale)
 
 
 def _build_lang_toggle(locale: str) -> str:
@@ -140,13 +114,15 @@ def _render_proxy_buttons(tabs: list[str], show_sign_out: bool = False) -> None:
             st.button("ACTION_SIGNOUT", key="nav_sign_out", on_click=_handle_sign_out)
 
 
-def _inject_wiring_js(tabs: list[str]) -> None:
+def _inject_wiring_js(tabs: list[str], theme_mode: str = "system") -> None:
     tab_map = {tid: t(f"nav.{tid}") for tid in tabs}
     tab_map_js = _json.dumps(tab_map).replace("</", "<\\/")
     nav_labels_js = _json.dumps(list(tab_map.values())).replace("</", "<\\/")
+    observer_js = build_header_observer_js(theme_mode)
 
     components.html(f"""
     <div style="display:none;">
+    {observer_js}
     <script>
     (function() {{
         const parentWin = window.parent || window;
@@ -206,23 +182,6 @@ def _inject_wiring_js(tabs: list[str]) -> None:
                     const btn = currentBtns.find(b => b.textContent.trim() === 'ACTION_SIGNOUT');
                     if (btn) btn.click();
                 }});
-            }});
-
-            // 5. Wire brand logo fallback on load error
-            parentDoc.querySelectorAll('img.dd-brand-logo').forEach(img => {{
-                if (img._ddLogoWired) return;
-                img._ddLogoWired = true;
-                const showFallback = () => {{
-                    img.style.display = 'none';
-                    const fb = img.nextElementSibling;
-                    if (fb && fb.classList && fb.classList.contains('dd-brand-logo-fallback')) {{
-                        fb.style.display = 'inline-flex';
-                    }}
-                }};
-                img.addEventListener('error', showFallback);
-                if (img.complete && img.naturalWidth === 0) {{
-                    showFallback();
-                }}
             }});
         }}
 
@@ -311,7 +270,7 @@ def render_header(
         tabs.append("admin")
 
     _render_proxy_buttons(tabs, show_sign_out=bool(user_name))
-    _inject_wiring_js(tabs)
+    _inject_wiring_js(tabs, theme_mode=theme_mode)
 
 
 def render_footer() -> None:

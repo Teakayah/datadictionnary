@@ -68,6 +68,7 @@ stages:
               helmVersionToInstall: latest
 
           - script: |
+              helm dependency build charts/data-dictionary || true
               helm lint --strict charts/data-dictionary
               helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml
               helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-prod.yaml
@@ -75,9 +76,14 @@ stages:
               helm template dd-showcase charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml > /dev/null
               helm template dd-prod charts/data-dictionary -f charts/data-dictionary/values-prod.yaml > /dev/null
               if helm template dd-invalid charts/data-dictionary \
-                --set config.environment=production \
-                --set config.features.enableMockAuth=true > /dev/null 2>&1; then
+                --set environment=production \
+                --set auth.enableMockAuth=true > /dev/null 2>&1; then
                 echo "ERROR: values.schema.json failed to reject enableMockAuth=true in production"
+                exit 1
+              fi
+              if helm template dd-invalid-worker charts/data-dictionary \
+                --set syncWorker.replicas=2 > /dev/null 2>&1; then
+                echo "ERROR: values.schema.json failed to reject syncWorker.replicas!=1"
                 exit 1
               fi
             displayName: Lint and render Helm templates

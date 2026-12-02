@@ -68,8 +68,7 @@ reports/
 *-analysis.html
 
 # --- Kubernetes ---
-# Never commit real secrets — keep only the placeholder template in source control
-# k8s/secret.yaml is checked in with placeholder values only
+# Never commit real secrets — Helm values reference external Kubernetes Secrets by name
 *.duckdb
 *.duckdb.wal
 tests/load/results/

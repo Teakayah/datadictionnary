@@ -4,15 +4,10 @@ data-dictionary:
   fullnameOverride: dd
   app:
     baseUrlPath: dictionary
-  api:
-    userDataPath: ":memory:"
   ingress:
     enabled: false
-  storage:
+  persistence:
     storageClassName: ""
-  secrets:
-    create: false
-    existingSecret: dd-secrets
 
 data-portal:
   fullnameOverride: dd-portal

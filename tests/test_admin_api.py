@@ -14,11 +14,9 @@ from src.api.routers import admin as admin_router
 def _reset_admin_state(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
-    admin_router._ADMIN_AUDIT_EVENTS.clear()
-    admin_router._IDEMPOTENCY_CACHE.clear()
+    admin_router.reset_admin_state()
     yield
-    admin_router._ADMIN_AUDIT_EVENTS.clear()
-    admin_router._IDEMPOTENCY_CACHE.clear()
+    admin_router.reset_admin_state()
 
 
 @pytest.fixture()
@@ -104,7 +102,7 @@ def test_mutating_admin_action_requires_target_environment_and_rejects_mismatch(
         "/api/v1/admin/sync/trigger",
         headers={"Authorization": "Bearer mock-service-operator"},
     )
-    assert missing_env.status_code == 400
+    assert missing_env.status_code == 409
 
     wrong_env = client.post(
         "/api/v1/admin/sync/trigger",

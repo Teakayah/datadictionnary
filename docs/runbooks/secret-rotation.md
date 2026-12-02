@@ -1,6 +1,6 @@
 # Secret rotation runbook
 
-Procedure for rotating credentials stored in the `dd-app-secrets` Kubernetes Secret without downtime. The rolling update strategy (`maxUnavailable: 0`) ensures at least one pod stays healthy throughout.
+Procedure for rotating credentials stored in the `dd-secrets` and `dd-redis-tls` Kubernetes Secrets without downtime (managed via `charts/data-dictionary/`). The rolling update strategy (`maxUnavailable: 0`) ensures at least one pod stays healthy throughout.
 
 All commands assume `kubectl` is configured for the target cluster and your shell context is set to the correct namespace, or you append `-n data-dictionary` explicitly.
 
@@ -27,7 +27,7 @@ All commands assume `kubectl` is configured for the target cluster and your shel
 3. Patch the secret in place (no pod restart required at this step):
 
    ```bash
-   kubectl patch secret dd-app-secrets \
+   kubectl patch secret dd-secrets \
      --namespace data-dictionary \
      --type='json' \
      -p='[{"op":"replace","path":"/data/DATABRICKS_TOKEN","value":"<base64-encoded-token>"}]'
@@ -36,19 +36,19 @@ All commands assume `kubectl` is configured for the target cluster and your shel
 4. Trigger a rolling restart so pods pick up the new value:
 
    ```bash
-   kubectl rollout restart deployment/dd-app -n data-dictionary
+   kubectl rollout restart deployment/data-dictionary-app deployment/data-dictionary-api -n data-dictionary
    ```
 
 5. Watch the rollout complete:
 
    ```bash
-   kubectl rollout status deployment/dd-app -n data-dictionary
+   kubectl rollout status deployment/data-dictionary-app -n data-dictionary
    ```
 
 6. Verify the new token works by tailing a pod's logs and confirming no auth errors:
 
    ```bash
-   kubectl logs -n data-dictionary -l app=dd-app -f --max-log-requests=2
+   kubectl logs -n data-dictionary -l app.kubernetes.io/name=data-dictionary -f --max-log-requests=2
    ```
 
 7. Revoke the old token in the Databricks UI.
@@ -75,7 +75,7 @@ All commands assume `kubectl` is configured for the target cluster and your shel
 3. Patch the Kubernetes secret:
 
    ```bash
-   kubectl patch secret dd-app-secrets \
+   kubectl patch secret dd-secrets \
      --namespace data-dictionary \
      --type='json' \
      -p='[{"op":"replace","path":"/data/CLIENT_SECRET","value":"<base64-encoded-secret>"}]'
@@ -84,8 +84,8 @@ All commands assume `kubectl` is configured for the target cluster and your shel
 4. Restart the deployment:
 
    ```bash
-   kubectl rollout restart deployment/dd-app -n data-dictionary
-   kubectl rollout status deployment/dd-app -n data-dictionary
+   kubectl rollout restart deployment/data-dictionary-app deployment/data-dictionary-api -n data-dictionary
+   kubectl rollout status deployment/data-dictionary-app -n data-dictionary
    ```
 
 5. Test the OIDC login flow end-to-end by signing in as a test user.
@@ -124,13 +124,13 @@ All commands assume `kubectl` is configured for the target cluster and your shel
 4. The secret is read at image-pull time, so a restart is only needed if the current pods are crash-looping due to `ImagePullBackOff`. In steady state, existing pods are unaffected:
 
    ```bash
-   kubectl get pods -n data-dictionary -l app=dd-app
+   kubectl get pods -n data-dictionary -l app.kubernetes.io/component=app
    ```
 
 5. Confirm new pods (triggered by the next deploy) can pull the image:
 
    ```bash
-   kubectl describe pod -n data-dictionary -l app=dd-app | grep -A5 "Events"
+   kubectl describe pod -n data-dictionary -l app.kubernetes.io/component=app | grep -A5 "Events"
    ```
 
 ---
@@ -139,8 +139,8 @@ All commands assume `kubectl` is configured for the target cluster and your shel
 
 After any secret rotation, confirm the following before closing the change:
 
-- [ ] `kubectl rollout status deployment/dd-app -n data-dictionary` reports `successfully rolled out`
+- [ ] `kubectl rollout status deployment/data-dictionary-app -n data-dictionary` reports `successfully rolled out`
 - [ ] Pod logs show no authentication errors in the first two minutes after restart
-- [ ] A test search returns results (Databricks / DuckDB connection is live)
+- [ ] A test search returns results (Databricks / RO DuckDB + Redis connection is live)
 - [ ] OIDC sign-in flow completes without errors (Entra ID rotation only)
 - [ ] Old credential has been revoked in the originating system

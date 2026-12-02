@@ -211,10 +211,11 @@ All tables live in `data_governance.dictionary_cache` on Databricks and in the r
 
 In Kubernetes the solution runs as:
 
-- A `Deployment` (`dd-app`) for the Streamlit UI, scaled by HPA (replicas managed by `k8s/hpa.yaml`). Probes target `/_stcore/health` on port 8501. A `PodDisruptionBudget` keeps `minAvailable: 1` during node drains. Runs with `readOnlyRootFilesystem: true`; a `/tmp` emptyDir provides writable scratch space for Streamlit temp files.
+- A `Deployment` (`dd-app`) for the Streamlit UI, scaled by HPA (configured in `charts/data-dictionary/values.yaml` with cookie sticky sessions via `platform-app`). Probes target `/_stcore/health` on port 8501. A `PodDisruptionBudget` keeps `minAvailable: 1` during node drains. Runs with `readOnlyRootFilesystem: true`; a `/tmp` emptyDir provides writable scratch space for Streamlit temp files.
+- A `Deployment` (`dd-api`) for the stateless FastAPI/MCP server, scaled by HPA with read-only DuckDB snapshots and Redis cache/overlay.
 - A `Deployment` (`dd-sync-worker`) for the sidecar drain process, `replicas: 1` with `strategy: Recreate` (single writer, no overlap). Liveness/readiness target `/healthz` on port 8765. Also runs with `readOnlyRootFilesystem: true` and `/tmp` emptyDir.
 - A `CronJob` (`dd-sync`) that runs `scripts/sync_metadata.py` nightly at 03:00 UTC (catalog rebuild — separate from the in-cluster daemon).
-- A `PersistentVolumeClaim` (`dd-data`) mounted at `/data` in `dd-app`, `dd-sync-worker`, and the CronJob — all three share the DuckDB cache files.
-- A `NetworkPolicy` restricting ingress to the ingress controller namespace and egress to HTTPS only.
+- A `PersistentVolumeClaim` mounted at `/var/data/snapshots` for read-only DuckDB catalog snapshots.
+- A `NetworkPolicy` restricting ingress to the ingress controller namespace and egress to HTTPS (443) and Redis (6379) only.
 
 See `DEPLOYMENT.md` for the full operations runbook, `docs/runbooks/sync-worker.md` for the daemon's operational behaviour, and `docs/runbooks/secret-rotation.md` for credential rotation procedures.

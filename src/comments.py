@@ -26,6 +26,21 @@ def get_table_comments(object_name: str) -> list:
     if is_demo_mode():
         flat = st.session_state.get("demo_comments", {}).get(object_name, [])
         return _build_comment_tree(flat)
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = [
+                    r for r in rt.read_merged("comments")
+                    if r.get("object_name") == object_name
+                ]
+                rows.sort(key=lambda r: str(r.get("created_at") or ""))
+                return _build_comment_tree(rows)
+        except Exception as e:
+            logging.warning("Could not fetch write-behind comments for %s: %s", object_name, e)
+        return []
     try:
         conn = get_db_connection()
         tbl = "user_data.comments" if _duckdb_available() else f"{CATALOG_CACHE}.{SCHEMA_CACHE}.comments"
@@ -177,6 +192,18 @@ def _fetch_comment_author_email(comment_id: str) -> str:
                 if c["comment_id"] == comment_id:
                     return str(c.get("author_email", ""))
         return ""
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                rows = rt.read_merged("comments", pk_value=comment_id)
+                if rows:
+                    return str(rows[0].get("author_email") or "")
+        except Exception as e:
+            logging.warning("Could not fetch write-behind author_email for %s: %s", comment_id, e)
+        return ""
     try:
         conn = get_db_connection()
         tbl = "user_data.comments" if _duckdb_available() else f"{CATALOG_CACHE}.{SCHEMA_CACHE}.comments"
@@ -231,6 +258,41 @@ def save_comment(
             "created_at":        "just now",
             "parent_comment_id": parent_comment_id,
         })
+        if parent_comment_id:
+            verified_parent_email = _fetch_comment_author_email(parent_comment_id)
+            send_reply_email(verified_parent_email, author_name, object_name, comment_text, steward_email)
+        else:
+            send_comment_email(steward_email, author_name, object_name, comment_text)
+        log_audit_event(_event_type, object_type, object_name, "", comment_text)
+        return
+
+    from src.db.write_behind import get_write_behind_runtime, write_behind_active
+
+    if write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                from platform_core.outbox import utc_now_iso
+
+                rt.upsert(
+                    "comments",
+                    {
+                        "comment_id": comment_id,
+                        "object_type": object_type,
+                        "object_name": object_name,
+                        "comment_text": comment_text,
+                        "author_name": author_name,
+                        "author_email": author_email,
+                        "created_at": utc_now_iso(),
+                        "steward_email": steward_email,
+                        "parent_comment_id": parent_comment_id,
+                    },
+                    actor=author_email,
+                )
+        except Exception as e:
+            logging.error("Could not save write-behind comment for %s: %s", object_name, e)
+            return
+
         if parent_comment_id:
             verified_parent_email = _fetch_comment_author_email(parent_comment_id)
             send_reply_email(verified_parent_email, author_name, object_name, comment_text, steward_email)

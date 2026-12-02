@@ -226,7 +226,7 @@ class TestRenderDataSample:
 
     @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail.requests.post")
+    @patch("src.ui.cards.detail.httpx.post")
     def test_render_data_sample_invalid_table_name_in_prod(self, mock_post, mock_demo, mock_auth, monkeypatch):
         monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
         monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
@@ -300,7 +300,7 @@ class TestRenderDataSample:
 
     @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail.requests.post")
+    @patch("src.ui.cards.detail.httpx.post")
     def test_render_data_sample_prod_query(self, mock_post, mock_demo, mock_auth, monkeypatch):
         monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
         monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
@@ -324,7 +324,7 @@ class TestRenderDataSample:
 
     @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail.requests.post")
+    @patch("src.ui.cards.detail.httpx.post")
     def test_render_data_sample_prod_query_no_data(self, mock_post, mock_demo, mock_auth, monkeypatch):
         monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
         monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
@@ -347,7 +347,7 @@ class TestRenderDataSample:
 
     @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
-    @patch("src.ui.cards.detail.requests.post")
+    @patch("src.ui.cards.detail.httpx.post")
     def test_render_data_sample_exception(self, mock_post, mock_demo, mock_auth, monkeypatch):
         monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
         monkeypatch.setenv("TABLE_DATA_API_URL", "https://table-data.internal")
