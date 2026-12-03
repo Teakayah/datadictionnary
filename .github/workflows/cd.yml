@@ -15,8 +15,15 @@ on:
           - values-prod.yaml
           - values-showcase.yaml
         default: values-prod.yaml
-      dry_run:
-        description: "Validate Helm render only without applying to a cluster"
+      deploy_environment:
+        description: Target deployment environment
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      deploy:
+        description: Apply the verified digest to the configured cluster
         type: boolean
         default: false
 
@@ -28,9 +35,12 @@ permissions:
 jobs:
   helm-cd:
     name: Build, Scan & Helm Deploy
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     uses: Teakayah/data-platform-common/.github/workflows/reusable-helm-cd.yml@feat/common-platform
     with:
+      require-site-values: true
+      deployment-components: "api app sync-worker"
+      platform-common-repository: Teakayah/data-platform-common
+      platform-common-ref: feat/common-platform
       chart-path: "charts/data-dictionary"
       values-file: ${{ github.event.inputs.values_file || 'values-prod.yaml' }}
       dockerfile: "Dockerfile"
@@ -38,12 +48,14 @@ jobs:
       image-repository: ${{ vars.IMAGE_NAME || 'ghcr.io/teakayah/datadictionnary' }}
       release-name: ${{ vars.HELM_RELEASE || 'data-dictionary' }}
       namespace: ${{ vars.HELM_NAMESPACE || 'data-dictionary' }}
-      environment: "production"
-      deploy: ${{ github.event_name == 'push' && github.event.inputs.dry_run != true }}
+      environment: ${{ inputs.deploy_environment || 'production' }}
+      deploy: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy && inputs.values_file == 'values-prod.yaml' }}
     secrets:
+      PLATFORM_COMMON_TOKEN: ${{ secrets.PLATFORM_COMMON_TOKEN }}
       REGISTRY_USERNAME: ${{ github.actor }}
       REGISTRY_PASSWORD: ${{ secrets.GHCR_TOKEN }}
       KUBECONFIG_B64: ${{ secrets.KUBE_CONFIG }}
+      HELM_SITE_VALUES_B64: ${{ secrets.HELM_SITE_VALUES_B64 }}
 
   release:
     name: Create GitHub Release

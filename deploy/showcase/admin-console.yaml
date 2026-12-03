@@ -1,0 +1,31 @@
+# Disposable single-node kind profile.
+environment: development
+auth:
+  enableMockAuth: true
+image:
+  repository: admin-console
+  tag: local
+  pullPolicy: Never
+ingress:
+  enabled: false
+hpa:
+  enabled: false
+pdb:
+  enabled: false
+persistence:
+  accessMode: ReadWriteOnce
+redis:
+  urlSecret:
+    name: dd-demo-secrets
+    key: REDIS_URL
+  tls:
+    enabled: false
+  auth:
+    existingSecret: dd-demo-secrets
+    existingSecretKey: REDIS_PASSWORD
+registry:
+  existingConfigMap: phase6-console-environments
+config:
+  PLATFORM_AUTH_ENABLED: "false"
+secrets:
+  ADMIN_CONSOLE_CLIENT_SECRET: null

@@ -14,18 +14,18 @@
 {{- $healthPath = printf "/%s/_stcore/health" .Values.app.baseUrlPath -}}
 {{- end -}}
 {{- $ctx := dict "Chart" .Chart "Release" .Release "Values" $vals "Capabilities" .Capabilities "Template" .Template "component" "app" "port" $port "command" $cmd "livenessPath" $healthPath "readinessPath" $healthPath -}}
-{{- include "platform-app.deployment" $ctx }}
+{{ include "platform-app.deployment" $ctx }}
 ---
-{{- include "platform-app.service" $ctx }}
+{{ include "platform-app.service" $ctx }}
 {{- if $vals.hpa.enabled }}
 ---
-{{- include "platform-app.hpa" $ctx }}
+{{ include "platform-app.hpa" $ctx }}
 {{- end }}
 {{- if $vals.pdb.enabled }}
 ---
-{{- include "platform-app.pdb" $ctx }}
+{{ include "platform-app.pdb" $ctx }}
 {{- end }}
 {{- if $vals.ingress.enabled }}
 ---
-{{- include "platform-app.ingress" $ctx }}
+{{ include "platform-app.ingress" $ctx }}
 {{- end }}

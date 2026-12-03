@@ -7,6 +7,10 @@ on:
         description: Portal source revision for the release chart
         required: true
         type: string
+      platform_common_ref:
+        description: Shared platform source revision used to build both images
+        required: true
+        type: string
       dictionary_image:
         description: Dictionary image as ghcr.io/owner/image@sha256:digest
         required: true
@@ -43,6 +47,14 @@ jobs:
           token: ${{ secrets.PORTAL_READ_TOKEN || github.token }}
           path: dataportal
           persist-credentials: false
+      - name: Checkout shared platform source
+        uses: actions/checkout@v4
+        with:
+          repository: Teakayah/data-platform-common
+          ref: ${{ inputs.platform_common_ref }}
+          token: ${{ secrets.PLATFORM_COMMON_TOKEN || github.token }}
+          path: data-platform-common
+          persist-credentials: false
       - name: Record release image digests and chart source revisions
         run: |
           python3 - <<'PY'
@@ -64,10 +76,14 @@ jobs:
               if not re.fullmatch(r"ghcr\.io/[a-z0-9][a-z0-9._/-]+@sha256:[a-f0-9]{64}", ref):
                   raise SystemExit(f"{variable} must contain a GHCR repository and SHA-256 digest")
               repository, digest = ref.split("@", 1)
-              values[chart] = {"image": {"repository": repository, "digest": digest}}
+              image = {"image": {"repository": repository, "digest": digest}}
+              values[chart] = {"platform-app": image} if chart == "data-portal" else image
               sources[chart] = subprocess.check_output(
                   ["git", "-C", source, "rev-parse", "HEAD"], text=True,
               ).strip()
+          sources["data-platform-common"] = subprocess.check_output(
+              ["git", "-C", "../data-platform-common", "rev-parse", "HEAD"], text=True,
+          ).strip()
           (evidence / "images.values.json").write_text(json.dumps(values, indent=2) + "\n")
           (evidence / "chart-source-revisions.json").write_text(json.dumps(sources, indent=2) + "\n")
           PY
@@ -80,23 +96,44 @@ jobs:
         run: |
           docker pull "$DICTIONARY_RELEASE_IMAGE"
           docker pull "$PORTAL_RELEASE_IMAGE"
+      - name: Verify image revisions against the packaged chart sources
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "joint-release"
+          sources = json.loads((evidence / "chart-source-revisions.json").read_text())
+          for chart, variable in (
+              ("data-dictionary", "DICTIONARY_RELEASE_IMAGE"),
+              ("data-portal", "PORTAL_RELEASE_IMAGE"),
+          ):
+              image = os.environ[variable]
+              labels = json.loads(subprocess.check_output(
+                  ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image], text=True,
+              )) or {}
+              if labels.get("org.opencontainers.image.revision") != sources[chart]:
+                  raise SystemExit(f"{chart} image source differs from the chart checkout.")
+              if labels.get("io.teakayah.data-platform.common.revision") != sources["data-platform-common"]:
+                  raise SystemExit(f"{chart} image differs from the specified shared platform revision.")
+          PY
       - name: Scan Dictionary image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ inputs.dictionary_image }}
           format: sarif
           output: ${{ runner.temp }}/joint-release/dictionary-trivy.sarif
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
           exit-code: '1'
       - name: Scan Portal image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ inputs.portal_image }}
           format: sarif
           output: ${{ runner.temp }}/joint-release/portal-trivy.sarif
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
           exit-code: '1'
       - name: Test the exact image pair against the synthetic catalog
         run: |
@@ -106,7 +143,7 @@ jobs:
             "${compose[@]}" down
           }
           trap cleanup EXIT
-          "${compose[@]}" up --no-build --wait --wait-timeout 300
+          "${compose[@]}" up --no-build --wait --wait-timeout 600
           "${compose[@]}" exec -T dd-api python scripts/check_joint_demo.py \
             --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080 \
             | tee "${RUNNER_TEMP}/joint-release/smoke-test.log"

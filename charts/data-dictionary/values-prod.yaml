@@ -40,7 +40,7 @@ persistence:
   mountPath: /var/data/snapshots
 
 redis:
-  enabled: true
+  enabled: false
   urlSecret:
     name: dd-secrets
     key: REDIS_URL
@@ -76,6 +76,5 @@ config:
   DEMO_DATA: "false"
   DUCKDB_PATH: /var/data/snapshots/dictionary_cache.duckdb
   DUCKDB_READ_ONLY: "true"
-  REDIRECT_URI: https://datadictionary.internal/
+  REDIRECT_URI: https://datadictionary.internal/api/v1/auth/callback
   ALLOWED_ORIGINS: https://datadictionary.internal
-  REDIS_TLS_CA_FILE: /etc/redis/tls/ca.crt

@@ -1,6 +1,6 @@
 import pytest
 import duckdb
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from src.db.duckdb_adapter import _DuckDBCursor, _to_duckdb_sql
 
 def test_executemany_duckdb_invalid_input_exception():

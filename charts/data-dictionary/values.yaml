@@ -129,14 +129,14 @@ demoCatalog:
 
 # ── Mandatory Redis operational layer (TLS + requirepass + AOF) ───────────────
 redis:
-  enabled: true
+  enabled: false
   urlSecret:
     name: dd-secrets
     key: REDIS_URL
   externalUrl: ""
   image:
     repository: redis
-    tag: "7.2.4-alpine"
+    tag: "7.4.12-alpine"
     pullPolicy: IfNotPresent
   port: 6379
   maxmemory: "256mb"
@@ -177,10 +177,13 @@ config:
   DEMO_DATA: "false"
   DUCKDB_PATH: /var/data/snapshots/dictionary_cache.duckdb
   DUCKDB_READ_ONLY: "true"
+  DUCKDB_USER_DATA_PATH: /var/data/snapshots/dictionary.duckdb
   WRITE_BEHIND_ENABLED: "true"
-  REDIRECT_URI: https://datadictionary.internal/
+  WAREHOUSE_SYNC_CATALOG: ""
+  WAREHOUSE_SYNC_SCHEMA: ""
+  REDIRECT_URI: https://datadictionary.internal/api/v1/auth/callback
+  PLATFORM_AUTH_ENABLED: "true"
   SYNC_HEALTHZ_PORT: "8765"
-  REDIS_TLS_CA_FILE: /etc/redis/tls/ca.crt
   ENABLE_PIPELINES: "false"
   ENABLE_SEMANTIC_SEARCH: "false"
   BUSINESS_NAMES_TABLE: governance.dictionary.business_names

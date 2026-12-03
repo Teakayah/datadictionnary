@@ -22,9 +22,15 @@ jobs:
       python-version: "3.11"
       constraints-file: "constraints.txt"
       requirements-file: "requirements.txt"
+      requirements-dev-file: "requirements-dev.txt"
+      platform-common-repository: Teakayah/data-platform-common
+      platform-common-ref: feat/common-platform
       bandit-targets: "src"
       locale-dir: "locale"
       pytest-args: "tests/ -q --ignore=tests/load --ignore=tests/test_load_smoke.py --ignore=tests/test_wcag_axe.py --ignore=tests/test_nav_render.py"
+      live-redis: true
+    secrets:
+      PLATFORM_COMMON_TOKEN: ${{ secrets.PLATFORM_COMMON_TOKEN }}
 
   lint-and-docs:
     name: Lint & Docs Sync
@@ -55,9 +61,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
+    defaults:
+      run:
+        working-directory: app
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout shared chart
+        uses: actions/checkout@v4
+        with:
+          repository: Teakayah/data-platform-common
+          ref: feat/common-platform
+          token: ${{ secrets.PLATFORM_COMMON_TOKEN || github.token }}
+          path: data-platform-common
+          persist-credentials: false
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -96,19 +118,16 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v4
 
-      - name: Lint and render Helm chart when platform-app is available
+      - name: Lint and render Helm presets
         run: |
-          if [ -d "../data-platform-common/charts/platform-app" ]; then
-            helm dependency build charts/data-dictionary
-            helm lint --strict charts/data-dictionary
-            helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml
-            helm lint --strict charts/data-dictionary -f charts/data-dictionary/values-prod.yaml
-            helm template dd-default charts/data-dictionary > /dev/null
-            helm template dd-showcase charts/data-dictionary -f charts/data-dictionary/values-showcase.yaml > /dev/null
-            helm template dd-prod charts/data-dictionary -f charts/data-dictionary/values-prod.yaml > /dev/null
-          else
-            echo "Sibling data-platform-common chart not checked out; schema checks completed."
-          fi
+          helm dependency build charts/data-dictionary
+          helm lint --strict charts/data-dictionary
+          helm template dd-default charts/data-dictionary > /dev/null
+          for variant in showcase prod; do
+            values="charts/data-dictionary/values-$variant.yaml"
+            helm lint --strict charts/data-dictionary -f "$values"
+            helm template "dd-$variant" charts/data-dictionary -f "$values" > /dev/null
+          done
 
   detect-docker-changes:
     name: Detect Docker build inputs

@@ -12,11 +12,11 @@
 {{- $_ := set $vals "config" $cfg -}}
 {{- $cmd := list "uvicorn" "src.api.main:app" "--host" "0.0.0.0" "--port" (printf "%d" $port) "--workers" (printf "%d" $workers) -}}
 {{- $ctx := dict "Chart" .Chart "Release" .Release "Values" $vals "Capabilities" .Capabilities "Template" .Template "component" "api" "port" $port "command" $cmd "livenessPath" "/health/live" "readinessPath" "/health/ready" -}}
-{{- include "platform-app.deployment" $ctx }}
+{{ include "platform-app.deployment" $ctx }}
 ---
-{{- include "platform-app.service" $ctx }}
+{{ include "platform-app.service" $ctx }}
 {{- if $vals.hpa.enabled }}
 ---
-{{- include "platform-app.hpa" $ctx }}
+{{ include "platform-app.hpa" $ctx }}
 {{- end }}
 {{- end }}

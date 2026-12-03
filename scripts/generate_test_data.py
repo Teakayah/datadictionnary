@@ -994,7 +994,11 @@ def _write_row_data(con, tables_rows, columns_rows, tags_rows, rng: random.Rando
             rows.append(row)
 
         sample_rows = pd.DataFrame(rows, columns=[column_name for column_name, _ in cols])
-        con.execute(f'CREATE OR REPLACE TABLE "{schema}"."{tname}" AS SELECT * FROM sample_rows')
+        con.register("preview_sample_rows", sample_rows)
+        try:
+            con.execute(f'CREATE OR REPLACE TABLE "{schema}"."{tname}" AS SELECT * FROM preview_sample_rows')
+        finally:
+            con.unregister("preview_sample_rows")
 
 
 # ── entry point ───────────────────────────────────────────────────────────────

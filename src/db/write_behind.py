@@ -37,9 +37,18 @@ DURABLE_TABLE_PKS: dict[str, str] = {
     "site_settings": "key",
     "notifications": "notification_id",
     "search_analytics": "id",
+    "admin_audit_events": "event_id",
 }
 
 DURABLE_TABLES: tuple[str, ...] = tuple(DURABLE_TABLE_PKS.keys())
+OUTBOX_STREAM = "dictionary:stream:pending_sync"
+DLQ_STREAM = f"{OUTBOX_STREAM}:dlq"
+
+
+def dictionary_outbox(redis: RedisClient) -> WriteBehindStore:
+    return WriteBehindStore(
+        redis, stream_name=OUTBOX_STREAM, overlay_prefix="dictionary:overlay", epoch_key="dictionary:cache_epoch",
+    )
 
 _lock = threading.RLock()
 _runtime: "DictionaryWriteBehindRuntime | None" = None
@@ -123,7 +132,7 @@ class DictionaryWriteBehindRuntime:
         snapshot_path: str | Path | None = None,
     ) -> None:
         self.redis = redis_client
-        self.outbox = outbox or WriteBehindStore(redis_client)
+        self.outbox = outbox or dictionary_outbox(redis_client)
         self.snapshot_path: Path | None = (
             Path(snapshot_path) if snapshot_path else None
         )

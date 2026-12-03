@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
-import pytest
 from streamlit.testing.v1 import AppTest
 
 from platform_ui.i18n import assert_locale_parity
@@ -32,9 +31,7 @@ from src.ui.css import (
     clear_brand_profile_cache,
     contrast_ratio,
     get_active_brand_profile,
-    get_theme_mode,
     relative_luminance,
-    set_theme_mode,
     validate_palette_contrast,
 )
 from src.ui.header import (

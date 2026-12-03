@@ -7,13 +7,18 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from check_joint_recovery import RECOVERY_TABLE
+
 PERSONAS = json.loads(
     (Path(__file__).resolve().parents[1] / "src/demo/personas.json").read_text(encoding="utf-8")
 )
 
 
-def fetch(url, token=None, body=None, *, expected_status=200):
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+def fetch(url, token=None, body=None, *, expected_status=200, extra_headers=None):
+    headers = dict(extra_headers or {})
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
     request = Request(url, data=json.dumps(body).encode() if body is not None else None, headers=headers)
@@ -61,8 +66,13 @@ def main():
             assert all(tbl in portal_tables for tbl in pinned_tables), (
                 f"{persona}: dropped pinned tables: {[t for t in pinned_tables if t not in portal_tables]}"
             )
-        if persona == "finance" and args.expect_test_pin:
-            assert any(item["asset_id"] == table for item in bootstrap["pinned_items"])
+        if persona == "finance" and (args.pin_test_table or args.expect_test_pin):
+            assert RECOVERY_TABLE in portal_tables
+            has_recovery_pin = any(
+                item["asset_type"] == "table" and item["asset_id"] == RECOVERY_TABLE
+                for item in bootstrap["pinned_items"]
+            )
+            assert has_recovery_pin == args.expect_test_pin, "Unexpected recovery pin state."
         checked_linked: set[str] = set()
         for dashboard in bootstrap["dashboards"]:
             if not dashboard.get("has_access"):
@@ -101,9 +111,9 @@ def main():
     assert any(result["full_name"] == table for result in dict_search)
     if args.pin_test_table:
         shelf = fetch(f"{portal}/portal/preferences", finance_token, body={
-            "asset_type": "table", "asset_id": table, "pref_type": "pin",
+            "asset_type": "table", "asset_id": RECOVERY_TABLE, "pref_type": "pin",
         })
-        assert any(item["asset_id"] == table for item in shelf["pinned_items"])
+        assert any(item["asset_id"] == RECOVERY_TABLE for item in shelf["pinned_items"])
 
     denied = sorted(visible["admin"] - visible["finance"])[0]
     path = "/".join(quote(part, safe="") for part in denied.split("."))

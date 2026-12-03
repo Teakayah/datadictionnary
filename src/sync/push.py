@@ -240,7 +240,8 @@ def _push_to_databricks(sync_type: str, table_full_name: Optional[str], payload:
             elif sync_type == "AUDIT":
                 audit_tbl = f"{CATALOG_CACHE}.{SCHEMA_CACHE}.audit_log"
                 cur.execute(
-                    f"INSERT INTO {audit_tbl} (event_id, event_type, object_type, object_name, actor_email, old_value, new_value, created_at) "
+                    # The audit table is internally selected; payload values are bound.
+                    f"INSERT INTO {audit_tbl} (event_id, event_type, object_type, object_name, actor_email, old_value, new_value, created_at) "  # nosec B608
                     f"VALUES (%(event_id)s, %(event_type)s, %(object_type)s, %(object_name)s, %(actor_email)s, %(old_value)s, %(new_value)s, current_timestamp())",
                     payload
                 )
@@ -272,7 +273,8 @@ def _push_to_databricks(sync_type: str, table_full_name: Optional[str], payload:
                     "def_fr":  _safe_ident(BUSINESS_NAMES_COL_DEF_FR),
                 }
                 cur.execute(
-                    f"MERGE INTO {_quoted_tbl} AS t "
+                    # The table and columns are validated identifiers; row values are bound.
+                    f"MERGE INTO {_quoted_tbl} AS t "  # nosec B608
                     f"USING (SELECT %(full_name)s AS full_name, "
                     f"              %(name_en)s  AS name_en, "
                     f"              %(name_fr)s  AS name_fr, "
@@ -300,7 +302,8 @@ def _push_to_databricks(sync_type: str, table_full_name: Optional[str], payload:
             elif sync_type == "COMMENT":
                 comm_tbl = f"{CATALOG_CACHE}.{SCHEMA_CACHE}.comments"
                 cur.execute(
-                    f"INSERT INTO {comm_tbl} (comment_id, object_type, object_name, comment_text, author_name, author_email, created_at, steward_email, parent_comment_id) "
+                    # The comments table is internally selected; payload values are bound.
+                    f"INSERT INTO {comm_tbl} (comment_id, object_type, object_name, comment_text, author_name, author_email, created_at, steward_email, parent_comment_id) "  # nosec B608
                     f"VALUES (%(comment_id)s, %(object_type)s, %(object_name)s, %(comment_text)s, %(author_name)s, %(author_email)s, current_timestamp(), %(steward_email)s, %(parent_comment_id)s)",
                     payload
                 )
@@ -429,7 +432,8 @@ def _process_sync_queue(conn=None) -> int:
                     END
                 """
                 cursor.execute(
-                    f"SELECT sync_id, sync_type, table_full_name, payload_json, attempts, queued_by "
+                    # The ORDER BY fragment is static; pagination and limits are bound.
+                    f"SELECT sync_id, sync_type, table_full_name, payload_json, attempts, queued_by "  # nosec B608
                     f"FROM user_data.pending_sync "
                     f"WHERE status = 'pending' AND attempts < %(max)s "
                     f"ORDER BY {priority_sql} ASC, queued_at ASC LIMIT %(limit)s",

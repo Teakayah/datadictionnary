@@ -2,6 +2,8 @@ services:
   dd-seed:
     build:
       context: .
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     command:
       - /bin/sh
       - -ec
@@ -36,6 +38,8 @@ services:
   dd-app:
     build:
       context: .
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
       - "127.0.0.1:8501:8501"
     command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
@@ -64,6 +68,8 @@ services:
     profiles: ["api"]
     build:
       context: .
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
     ports:
       - "8080:8080"
@@ -95,6 +101,8 @@ services:
     profiles: ["sync"]
     build:
       context: .
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     command: ["python", "-m", "src.sync.daemon"]
     ports:
       - "8765:8765"

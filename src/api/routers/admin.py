@@ -13,7 +13,6 @@ from platform_core.admin import (
     IDEMPOTENCY_KEY_HEADER,
     IdempotencyGuard,
     ServiceStatus,
-    TARGET_ENVIRONMENT_HEADER,
     require_target_environment,
     sanitize_audit_details,
     validate_target_environment,
@@ -236,7 +235,7 @@ async def admin_status(
                         last_failure = str(val)
                         service_status = "degraded"
                 metrics["pending_sync"] = int(rt.redis.xlen(rt.outbox.stream_name))
-                dlq_cnt = int(rt.redis.xlen("stream:pending_sync:dlq"))
+                dlq_cnt = int(rt.redis.xlen(f"{rt.outbox.stream_name}:dlq"))
                 metrics["failed_sync"] = dlq_cnt
                 if dlq_cnt > 0:
                     service_status = "degraded"
@@ -508,7 +507,7 @@ async def retry_sync_job(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Write-behind Redis store is unavailable.",
                 )
-            dlq_stream = "stream:pending_sync:dlq"
+            dlq_stream = f"{rt.outbox.stream_name}:dlq"
             dlq_entries = rt.redis.xrange(dlq_stream, count=500)
             matched = next(
                 (
@@ -526,8 +525,23 @@ async def retry_sync_job(
                     if k not in ("source_stream_id", "error", "failed_at")
                 }
                 replay_fields["attempts"] = "0"
-                rt.redis.xadd(rt.outbox.stream_name, replay_fields)
-                rt.redis.xdel(dlq_stream, dlq_id)
+                from src.db.write_behind import DURABLE_TABLE_PKS
+
+                table = fields.get("table", "")
+                key = fields.get("pk_value", "")
+                revision = fields.get("revision", "")
+                if table not in DURABLE_TABLE_PKS or not key or not revision:
+                    raise HTTPException(status_code=409, detail="Sync job is missing its current revision.")
+                overlay = rt.outbox.overlay_key(table)
+                current = rt.redis.hget(overlay, key)
+                if (
+                    not current
+                    or json.loads(current).get("_revision") != revision
+                    or rt.redis.requeue_if_current(
+                        dlq_stream, rt.outbox.stream_name, dlq_id, overlay, key, current, replay_fields,
+                    ) is None
+                ):
+                    raise HTTPException(status_code=409, detail="Sync job has already changed or been retried.")
             else:
                 pending_entries = rt.redis.xrange(rt.outbox.stream_name, count=500)
                 if not any(sid == job_id for sid, _ in pending_entries):

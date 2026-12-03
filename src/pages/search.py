@@ -26,8 +26,6 @@ from src.audit import save_business_name, get_table_steward
 from src.ui.cards._shared import _dq_grade, _compute_live_completeness
 from src.ui.cards.detail import (
     render_data_sample,
-    render_table_business_name_editor,
-    render_table_metadata_editor,
     render_unified_table_editor,
 )
 from src.ui.lineage import (

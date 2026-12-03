@@ -231,7 +231,10 @@ def test_admin_audit_reloads_stale_ro_snapshot_on_snapshot_out_of_date(client, t
             outcome="success",
         )
     )
-    worker = PlatformSyncWorker(redis_client=redis_client, sink=InMemoryWarehouseSink(), outbox=rt_writer.outbox)
+    worker = PlatformSyncWorker(
+        redis_client=redis_client, sink=InMemoryWarehouseSink(),
+        outbox=rt_writer.outbox, stream_name=rt_writer.outbox.stream_name,
+    )
     assert worker.drain_once().acked == 1
     assert worker.rebuild_ro_snapshot(snap_path, tables, duckdb_manager=rt_writer.snapshot).generation >= 1
 

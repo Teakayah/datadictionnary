@@ -1,0 +1,13 @@
+environments:
+  development:
+    label_en: Kubernetes showcase
+    label_fr: Démo Kubernetes
+    portal_url: http://dd-portal-api:8000
+    dictionary_api_url: http://dd-api:8080
+    table_data_api_url: http://table-data-api-api:8000
+    allowed_roles:
+      - operations_viewer
+      - service_operator
+      - brand_administrator
+      - access_approver
+      - admin

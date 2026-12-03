@@ -1,6 +1,7 @@
 """Verify Portal-to-Dictionary demo sign-in over the configured backchannel."""
 
 import argparse
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -20,7 +21,8 @@ def get_code(portal: str, persona: str) -> str:
 
 
 def open_dictionary(code: str) -> AppTest:
-    app = AppTest.from_file("app.py", default_timeout=30)
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=30)
     app.query_params["demo_handoff"] = code
     app.run()
     assert not app.exception, app.exception

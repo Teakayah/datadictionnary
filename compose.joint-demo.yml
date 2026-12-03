@@ -6,12 +6,18 @@ x-dictionary-demo-env: &dictionary-demo-env
   DEMO_DATA: "false"
   DUCKDB_PATH: /catalog/joint-catalog.duckdb
 
+x-redis-common-env: &redis-common-env
+  REDIS_URL: redis://:dev-only-redis-password@dd-redis:6379
+  REDIS_PASSWORD: dev-only-redis-password
+
 services:
   dd-seed:
     image: joint-demo-dictionary:local
     pull_policy: build
     build:
       context: .
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     command:
       - /bin/sh
       - -ec
@@ -32,13 +38,31 @@ services:
       - catalog:/data
       - demo-handoff:/demo-handoff
 
+  dd-redis:
+    image: redis:7.4.12-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - dev-only-redis-password
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "dev-only-redis-password", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
   dd-app:
     image: joint-demo-dictionary:local
     pull_policy: never
     ports:
       - "127.0.0.1:8501:8501"
     environment:
-      <<: *dictionary-demo-env
+      <<: [*dictionary-demo-env, *redis-common-env]
+      WRITE_BEHIND_ENABLED: "true"
+      DUCKDB_READ_ONLY: "true"
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
       DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL: http://localhost:8000
@@ -47,23 +71,26 @@ services:
       EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group
     volumes:
       - catalog:/catalog:ro
-      - dictionary-state:/data
+      - dictionary-state:/data:ro
       - demo-handoff:/demo-handoff:ro
     depends_on:
-      dd-seed:
-        condition: service_completed_successfully
+      dd-sync-worker:
+        condition: service_healthy
 
   dd-api:
     image: joint-demo-dictionary:local
     pull_policy: never
     command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
     environment:
-      <<: *dictionary-demo-env
-      DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
+      <<: [*dictionary-demo-env, *redis-common-env]
+      WRITE_BEHIND_ENABLED: "true"
+      DUCKDB_READ_ONLY: "true"
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       TENANT_ID: demo-tenant
       CLIENT_ID: demo-client
     volumes:
       - catalog:/catalog:ro
+      - dictionary-state:/data:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--header", "Authorization: Bearer mock-finance", "http://127.0.0.1:8080/api/v1/tables/research_org/finance/encumbrances"]
       interval: 5s
@@ -71,17 +98,44 @@ services:
       start_period: 20s
       retries: 8
     depends_on:
+      dd-sync-worker:
+        condition: service_healthy
+
+  dd-sync-worker:
+    image: joint-demo-dictionary:local
+    pull_policy: never
+    command: ["python", "-m", "src.sync.daemon"]
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      <<: [*dictionary-demo-env, *redis-common-env]
+      WRITE_BEHIND_ENABLED: "true"
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
+      SYNC_HEALTHZ_PORT: "8765"
+    volumes:
+      - catalog:/catalog:ro
+      - dictionary-state:/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8765/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 6
+    depends_on:
       dd-seed:
         condition: service_completed_successfully
+      dd-redis:
+        condition: service_healthy
 
   dd-portal:
     image: joint-demo-portal:local
     pull_policy: build
     build:
       context: ${PORTAL_SOURCE:-../dataportal}
-    ports:
-      - "127.0.0.1:8000:8000"
-    environment:
+      additional_contexts:
+        platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
+    environment: &portal-env
+      <<: *redis-common-env
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
       DEMO_DATA: "true"
@@ -89,9 +143,10 @@ services:
       DD_APP_URL: http://localhost:8501
       DD_DEMO_PERSONAS_PATH: /app/demo/personas.json
       DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
-      USER_DATA_PATH: /data/portal.duckdb
-    volumes:
-      - portal-state:/data
+      PORTAL_SNAPSHOT_PATH: /data/portal.duckdb
+      ALLOWED_ORIGINS: http://localhost:8000,http://127.0.0.1:8000
+    volumes: &portal-read-volumes
+      - portal-state:/data:ro
       - demo-handoff:/demo-handoff:ro
       - type: bind
         source: ./src/demo/personas.json
@@ -99,31 +154,84 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 15
     depends_on:
+      dd-portal-sync:
+        condition: service_healthy
       dd-seed:
         condition: service_completed_successfully
       dd-api:
         condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - |
-          import json
-          from pathlib import Path
-          from urllib.request import urlopen
 
-          expected = json.loads(Path("/app/demo/personas.json").read_text())
-          with urlopen("http://127.0.0.1:8000/api/v1/auth/personas", timeout=2) as response:
-              actual = {persona["id"]: persona["groups"] for persona in json.load(response)}
-          assert actual == {key: persona["groups"] for key, persona in expected.items()}
+  dd-portal-sync:
+    image: joint-demo-portal:local
+    pull_policy: never
+    command: ["python", "-m", "src.sync_worker"]
+    environment:
+      <<: *redis-common-env
+      ENVIRONMENT: development
+      DEMO_DATA: "true"
+      PORTAL_SNAPSHOT_PATH: /data/portal.duckdb
+    volumes:
+      - portal-state:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from src.db import check_readiness; check_readiness()"]
       interval: 5s
       timeout: 3s
+      start_period: 15s
+      retries: 15
+    depends_on:
+      dd-redis:
+        condition: service_healthy
+
+  dd-portal-ui:
+    image: joint-demo-portal:local
+    pull_policy: never
+    command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    environment:
+      <<: *portal-env
+      PORTAL_API_URL: http://dd-portal:8000
+    volumes: *portal-read-volumes
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
       retries: 12
+    depends_on:
+      dd-portal:
+        condition: service_healthy
+
+  dd-portal-web:
+    image: nginx:stable-alpine
+    user: "101:101"
+    entrypoint: ["nginx"]
+    command: ["-c", "/etc/nginx/demo.conf", "-g", "daemon off;"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    ports:
+      - "127.0.0.1:8000:8080"
+    volumes:
+      - ./deploy/demo/portal-nginx.conf:/etc/nginx/demo.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    depends_on:
+      dd-portal-ui:
+        condition: service_healthy
 
 volumes:
   catalog:
   demo-handoff:
   dictionary-state:
   portal-state:
+  redis-data:

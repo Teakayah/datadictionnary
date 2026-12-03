@@ -7,7 +7,13 @@ services:
     image: ${DICTIONARY_RELEASE_IMAGE:?Supply the verified Dictionary image digest}
   dd-api:
     image: ${DICTIONARY_RELEASE_IMAGE:?Supply the verified Dictionary image digest}
+  dd-sync-worker:
+    image: ${DICTIONARY_RELEASE_IMAGE:?Supply the verified Dictionary image digest}
   dd-portal:
     build: !reset null
     image: ${PORTAL_RELEASE_IMAGE:?Supply the verified Portal image digest}
     pull_policy: never
+  dd-portal-ui:
+    image: ${PORTAL_RELEASE_IMAGE:?Supply the verified Portal image digest}
+  dd-portal-sync:
+    image: ${PORTAL_RELEASE_IMAGE:?Supply the verified Portal image digest}

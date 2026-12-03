@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import jsonschema
@@ -135,13 +136,47 @@ def test_values_and_schema_enforce_platform_invariants_without_postgresql():
     assert "whitelist-source-range" in api_ing
 
 
-def test_optional_helm_lint_when_helm_installed():
+def test_optional_helm_lint_when_helm_installed(tmp_path):
     helm_bin = shutil.which("helm")
     if helm_bin is None:
         pytest.skip("helm CLI not installed in this environment")
-    if COMMON_CHART_DIR.is_dir():
-        subprocess.run([helm_bin, "dependency", "build", str(CHART_DIR)], check=True)
-        subprocess.run([helm_bin, "lint", "--strict", str(CHART_DIR)], check=True)
+    if not COMMON_CHART_DIR.is_dir():
+        pytest.skip("The shared Helm chart is required.")
+    chart = tmp_path / "app/charts/data-dictionary"
+    shutil.copytree(CHART_DIR, chart, ignore=shutil.ignore_patterns("Chart.lock", "charts"))
+    shutil.copytree(COMMON_CHART_DIR, tmp_path / "data-platform-common/charts/platform-app")
+    subprocess.run([helm_bin, "dependency", "build", str(chart)], check=True)
+    subprocess.run([helm_bin, "lint", "--strict", str(chart)], check=True)
+    subprocess.run([helm_bin, "template", "dictionary", str(chart)], check=True, capture_output=True)
+
+
+def test_showcase_handoff_respects_network_policy_settings(tmp_path):
+    helm = shutil.which("helm")
+    if not helm or not COMMON_CHART_DIR.is_dir() or not (REPO_ROOT.parent / "dataportal").is_dir():
+        pytest.skip("helm and sibling Portal and shared-platform checkouts are required.")
+    subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts/package_joint_chart.py"),
+         "--helm", helm, "--destination", str(tmp_path)],
+        check=True, capture_output=True,
+    )
+    command = [
+        helm, "template", "joint", str(tmp_path / "joint-deployment-0.1.0.tgz"),
+        "-f", str(REPO_ROOT / "charts/joint-deployment/values-showcase.yaml"),
+    ]
+    default = yaml.safe_load_all(subprocess.check_output(command, text=True))
+    assert not any(item and item["kind"] == "NetworkPolicy" for item in default)
+
+    enabled = subprocess.check_output(
+        command + ["--set", "data-dictionary.networkPolicy.enabled=true",
+                   "--set", "data-portal.platform-app.networkPolicy.enabled=true"],
+        text=True,
+    )
+    resources = {(obj["kind"], obj["metadata"]["name"]): obj for obj in yaml.safe_load_all(enabled) if obj}
+    expected = resources["Deployment", "dd-portal-api"]["spec"]["selector"]["matchLabels"]
+    ingress = resources["NetworkPolicy", "joint-allow-demo-handoff"]["spec"]
+    egress = resources["NetworkPolicy", "joint-demo-handoff"]["spec"]
+    assert ingress["podSelector"]["matchLabels"] == expected
+    assert egress["egress"][0]["to"][0]["podSelector"]["matchLabels"] == expected
 
 
 def test_requirements_and_extras_match_common_platform_standard():

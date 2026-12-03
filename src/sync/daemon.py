@@ -157,7 +157,8 @@ class _HealthzHandler(BaseHTTPRequestHandler):
 
 
 def _start_healthz(port: int) -> ThreadingHTTPServer:
-    srv = ThreadingHTTPServer(("0.0.0.0", port), _HealthzHandler)
+    # Container health probe; the worker service has no public ingress.
+    srv = ThreadingHTTPServer(("0.0.0.0", port), _HealthzHandler)  # nosec B104
     threading.Thread(
         target=srv.serve_forever, name="dd-sync-healthz", daemon=True
     ).start()
@@ -204,27 +205,32 @@ def _run_write_behind(once: bool = False, healthz_port: Optional[int] = None) ->
         log.info("Healthz listening on :%d", healthz_port)
 
     cycle = 0
+    rebuild_pending = snapshot_path is not None
     while not _stop_event.is_set():
         cycle += 1
         drained = 0
+        if snapshot_path and cycle % DR_RESYNC_EVERY_N == 0:
+            rebuild_pending = True
         try:
-            rebuild = bool(snapshot_path) and (cycle == 1 or cycle % DR_RESYNC_EVERY_N == 0)
             drain_res, _snap_res = run_write_behind_cycle(
                 worker,
                 snapshot_path=snapshot_path,
                 duckdb_manager=rt.snapshot if rt is not None else None,
-                rebuild_snapshot=rebuild,
+                rebuild_snapshot=rebuild_pending,
             )
+            rebuild_pending = False
             drained = drain_res.acked
             _last_heartbeat = time.time()
             if drained:
                 log.info("Write-behind worker drained %d event(s).", drained)
         except Exception as exc:
-            log.error("Write-behind daemon cycle error: %s", exc, exc_info=True)
+            log.error("Write-behind daemon cycle failed (%s).", type(exc).__name__)
+            if once:
+                return 1
 
         if once:
             break
-        sleep_s = POLL_ACTIVE_S if drained else POLL_IDLE_S
+        sleep_s = POLL_ACTIVE_S if drained or rebuild_pending else POLL_IDLE_S
         _stop_event.wait(sleep_s)
 
     log.info("Write-behind daemon stopped after %d cycle(s).", cycle)

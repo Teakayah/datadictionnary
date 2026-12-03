@@ -2,13 +2,23 @@ name: Verify joint deployment
 
 on:
   push:
-    branches: [demo/joint-deployment]
+    branches: [feat/common-platform]
   workflow_dispatch:
     inputs:
       portal_ref:
         description: Data Portal branch, tag, or commit to test
         required: true
         type: string
+      table_data_api_repository:
+        description: Optional Table Data API repository (owner/repo) for the four-app rehearsal
+        type: string
+      admin_console_repository:
+        description: Optional Admin Console repository (owner/repo) for the four-app rehearsal
+        type: string
+      companion_ref:
+        description: Git ref present in both companion repositories
+        type: string
+        default: feat/common-platform
 
 permissions:
   contents: read
@@ -16,7 +26,7 @@ permissions:
 jobs:
   joint:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -40,23 +50,65 @@ jobs:
         continue-on-error: true
         with:
           repository: Teakayah/dataportal
-          ref: ${{ inputs.portal_ref || 'demo/joint-deployment' }}
+          ref: ${{ inputs.portal_ref || 'feat/common-platform' }}
           token: ${{ secrets.PORTAL_READ_TOKEN || github.token }}
           path: dataportal
           persist-credentials: false
       - name: Verify cross-repo checkout succeeded
         if: steps.checkout_portal.outcome != 'success'
+        env:
+          PORTAL_REF: ${{ inputs.portal_ref || 'feat/common-platform' }}
         run: |
-          echo "::error::Failed to checkout Teakayah/dataportal (ref: ${{ inputs.portal_ref || 'demo/joint-deployment' }}). Ensure repository secret PORTAL_READ_TOKEN is a valid read-only PAT with contents:read on Teakayah/dataportal."
+          echo "::error::Failed to checkout Teakayah/dataportal (requested ref). Ensure repository secret PORTAL_READ_TOKEN is a valid read-only PAT with contents:read on Teakayah/dataportal."
           exit 1
-      - name: Record the source pair
+      - name: Checkout shared platform source
+        uses: actions/checkout@v4
+        with:
+          repository: Teakayah/data-platform-common
+          ref: feat/common-platform
+          token: ${{ secrets.PLATFORM_COMMON_TOKEN || github.token }}
+          path: data-platform-common
+          persist-credentials: false
+      - name: Validate companion repository inputs
+        env:
+          TABLE_REPOSITORY: ${{ inputs.table_data_api_repository }}
+          ADMIN_REPOSITORY: ${{ inputs.admin_console_repository }}
+        run: |
+          if [[ -z "$TABLE_REPOSITORY" && -z "$ADMIN_REPOSITORY" ]]; then
+            exit 0
+          fi
+          repo_pattern='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          if [[ ! "$TABLE_REPOSITORY" =~ $repo_pattern || ! "$ADMIN_REPOSITORY" =~ $repo_pattern ]]; then
+            echo "::error::Supply both companion repositories in owner/repo form."
+            exit 1
+          fi
+      - name: Checkout Table Data API
+        if: inputs.table_data_api_repository != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.table_data_api_repository }}
+          ref: ${{ inputs.companion_ref }}
+          token: ${{ secrets.COMPANIONS_READ_TOKEN || github.token }}
+          path: table-data-api
+          persist-credentials: false
+      - name: Checkout Admin Console
+        if: inputs.admin_console_repository != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.admin_console_repository }}
+          ref: ${{ inputs.companion_ref }}
+          token: ${{ secrets.COMPANIONS_READ_TOKEN || github.token }}
+          path: admin-console
+          persist-credentials: false
+      - name: Record the source revisions
         run: |
           git log -1 --oneline
           git -C ../dataportal log -1 --oneline
+          git -C ../data-platform-common log -1 --oneline
       - name: Build and check the joint Compose demo
         run: |
           docker compose -f compose.joint-demo.yml config -q
-          docker compose -f compose.joint-demo.yml up --build --wait --wait-timeout 300
+          docker compose -f compose.joint-demo.yml up --build --wait --wait-timeout 600
           docker compose -f compose.joint-demo.yml exec -T dd-api python scripts/check_joint_demo.py \
             --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080 --pin-test-table
           docker compose -f compose.joint-demo.yml exec -T -e DUCKDB_USER_DATA_PATH=/tmp/handoff-test.duckdb dd-app \
@@ -72,7 +124,7 @@ jobs:
       - name: Recreate the apps with the existing catalog
         run: |
           docker compose -f compose.joint-demo.yml down
-          docker compose -f compose.joint-demo.yml up --wait --wait-timeout 300
+          docker compose -f compose.joint-demo.yml up --wait --wait-timeout 600
           docker compose -f compose.joint-demo.yml exec -T dd-api python scripts/check_joint_demo.py \
             --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080 --expect-test-pin
       - name: Collect Compose logs and stop the demo
@@ -97,39 +149,31 @@ jobs:
           digest="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           helm lint "$bundle" --strict \
             --set-string "data-dictionary.image.digest=$digest" \
-            --set-string "data-portal.image.digest=$digest"
-      - name: Verify Kubernetes install, upgrade, and rollback
+            --set-string "data-portal.platform-app.image.digest=$digest"
+      - name: Verify Kubernetes rollout and recovery
         run: |
-          bundle="${RUNNER_TEMP}/joint-deployment-0.1.0.tgz"
-          showcase=charts/joint-deployment/values-showcase.yaml
-          check_release() {
-            kubectl -n joint-demo port-forward svc/dd-portal-service 18000:8000 > "${RUNNER_TEMP}/portal-forward.log" 2>&1 &
-            portal_pid=$!
-            kubectl -n joint-demo port-forward svc/dd-api 18080:8080 > "${RUNNER_TEMP}/dictionary-forward.log" 2>&1 &
-            dictionary_pid=$!
-            trap 'kill "$portal_pid" "$dictionary_pid" 2>/dev/null || true' EXIT
-            curl --fail --silent --retry 8 --retry-connrefused http://127.0.0.1:18000/health/ready
-            curl --fail --silent --retry 8 --retry-connrefused http://127.0.0.1:18080/health/ready
-            python3 scripts/check_joint_demo.py --portal http://127.0.0.1:18000 \
-              --dictionary-api http://127.0.0.1:18080 "$@"
-            kill "$portal_pid" "$dictionary_pid"
-            wait "$portal_pid" "$dictionary_pid" 2>/dev/null || true
-            trap - EXIT
-          }
-          helm upgrade --install joint "$bundle" -n joint-demo --create-namespace \
-            -f "$showcase" --wait --wait-for-jobs --timeout 10m
-          check_release --pin-test-table
-          kubectl -n joint-demo exec deploy/dd-app -- env DUCKDB_USER_DATA_PATH=/tmp/handoff-test.duckdb \
-            python -m scripts.check_demo_handoff --portal http://dd-portal-service:8000
-          helm upgrade joint "$bundle" -n joint-demo -f "$showcase" \
-            --set data-dictionary.config.LOG_LEVEL=WARNING \
-            --set 'data-portal.app.allowedOrigins={http://localhost:8000,http://127.0.0.1:8000,http://localhost:18000}' \
-            --wait --wait-for-jobs --timeout 10m
-          check_release --expect-test-pin
-          helm rollback joint 1 -n joint-demo --wait --wait-for-jobs --timeout 10m
-          check_release --expect-test-pin
+          mkdir -p "${RUNNER_TEMP}/joint-reports"
+          bash scripts/verify_joint_kubernetes.sh "${RUNNER_TEMP}/joint-deployment-0.1.0.tgz" \
+            2>&1 | tee "${RUNNER_TEMP}/joint-reports/kubernetes-recovery.log"
+      - name: Build and load companion images
+        if: inputs.table_data_api_repository != ''
+        run: |
+          for app in table-data-api admin-console; do
+            revision=$(git -C "../$app" rev-parse HEAD)
+            printf '%s %s\n' "$app" "$revision" | tee -a "${RUNNER_TEMP}/joint-reports/companion-source-revisions.txt"
+            docker buildx build --load --build-context platform_common=../data-platform-common \
+              --tag "$app:local" "../$app"
+          done
+          kind load docker-image --name joint table-data-api:local admin-console:local
+      - name: Verify four-app rollout and recovery
+        if: inputs.table_data_api_repository != ''
+        run: |
+          bash scripts/verify_companion_kubernetes.sh ../table-data-api/charts/table-data-api ../admin-console/charts/admin-console \
+            2>&1 | tee "${RUNNER_TEMP}/joint-reports/companions-recovery.log"
       - name: Generate joint verification JUnit report
         if: always()
+        env:
+          CHECK_STATUS: ${{ job.status }}
         run: |
           mkdir -p "${RUNNER_TEMP}/joint-reports"
           python3 - <<'PY'
@@ -137,8 +181,11 @@ jobs:
           from pathlib import Path
 
           out = Path(os.environ["RUNNER_TEMP"]) / "joint-reports" / "joint-junit.xml"
-          suite = ET.Element("testsuite", name="joint-deployment", tests="1", failures="0", errors="0")
-          ET.SubElement(suite, "testcase", classname="joint_deployment", name="compose_and_helm_verification")
+          failed = os.environ["CHECK_STATUS"] != "success"
+          suite = ET.Element("testsuite", name="joint-deployment", tests="1", failures=str(int(failed)), errors="0")
+          case = ET.SubElement(suite, "testcase", classname="joint_deployment", name="compose_and_helm_verification")
+          if failed:
+              ET.SubElement(case, "failure", message="Compose or Kubernetes verification did not complete successfully")
           ET.ElementTree(suite).write(out, encoding="utf-8", xml_declaration=True)
           PY
       - name: Upload joint verification artifacts
@@ -150,11 +197,13 @@ jobs:
           if-no-files-found: ignore
       - name: Publish joint verification summary
         if: always()
+        env:
+          PORTAL_REF: ${{ inputs.portal_ref || 'feat/common-platform' }}
         run: |
           {
             echo "## Joint Deployment Verification"
             echo ""
-            echo "- Portal ref: \`${{ inputs.portal_ref || 'demo/joint-deployment' }}\`"
+            echo "- Portal ref: \`$PORTAL_REF\`"
             echo "- Dictionary commit: \`$(git rev-parse --short HEAD)\`"
             echo "- Portal commit: \`$(git -C ../dataportal rev-parse --short HEAD 2>/dev/null || echo unavailable)\`"
           } >> "$GITHUB_STEP_SUMMARY"

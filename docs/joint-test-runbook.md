@@ -39,6 +39,87 @@ cd /Users/nicolasleclerc/github/data-platform-common
 
 ---
 
+## Phase 4–7 deployment gates
+
+### Windows demo
+
+On the VM, use Docker Compose with Linux containers. Start Portal and Dictionary from the Dictionary checkout with PowerShell.
+
+```powershell
+.\scripts\start-joint-demo.ps1
+```
+
+The script uses sibling Portal and shared-platform checkouts or clones the matching feature branches if absent and accessible. The first start generates 2,400 sample tables. Portal opens at `http://localhost:8000` and Dictionary opens at `http://localhost:8501`. The joint mock persona session lives in Redis. These bindings are for local access on the VM.
+
+For a fresh four-app setup, run these commands from an empty parent folder on the Windows VM. The first build uses the five matching source branches. Stop any older stack using the same local ports before starting this one.
+
+```powershell
+git clone --branch feat/common-platform https://github.com/Teakayah/datadictionnary.git
+git clone --branch feat/common-platform https://github.com/Teakayah/dataportal.git
+git clone --branch feat/common-platform https://github.com/Teakayah/data-platform-common.git
+git clone --branch feat/common-platform https://github.com/Teakayah/table-data-api.git
+git clone --branch feat/common-platform https://github.com/Teakayah/admin-console.git
+Set-Location datadictionnary
+docker compose -f compose.full-platform.yml config -q
+docker compose -f compose.full-platform.yml up --build --wait --wait-timeout 600
+docker compose -f compose.full-platform.yml ps -a
+```
+
+The one-time `dd-seed` container should show `Exited (0)`. Open [Portal](http://localhost:8000), [Dictionary](http://localhost:8501), [Admin Console](http://localhost:8010), and [Table Data API Swagger](http://localhost:8090/docs) on the VM. Verify catalog access across the five demo personas with:
+
+```powershell
+docker compose -f compose.full-platform.yml exec -T dd-api python scripts/check_joint_demo.py --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080
+```
+
+### Staging and production release
+
+1. **Publish and verify the release sources.** Publish the matching shared workflow ref and application branches. Set `PLATFORM_COMMON_TOKEN` and `PORTAL_READ_TOKEN` for private checkouts and `GHCR_TOKEN` for the configured release image repositories. Run the per-repo CI, the joint deployment workflow, and the reusable CD build and scan jobs. Record every application image digest. Portal and Dictionary's release verification workflow accepts digests for the exact pair. Table Data API and Admin Console have their own releases.
+2. **Supply site values.** Use reviewed Helm overrides for DNS, TLS, network policies, workload identities, storage class, and Secret references. A deploy run in Portal and Dictionary requires `HELM_SITE_VALUES_B64` for the cluster-specific overrides and `KUBE_CONFIG` for cluster access. Use [a maintained Gateway or Ingress controller](https://kubernetes.io/blog/2026/01/29/ingress-nginx-statement/). Disable the built-in Ingress resources if you provide routes separately and permit the gateway namespace and required backend ports in NetworkPolicy. Verify Streamlit WebSocket routing and affinity, HTTPS callbacks on each app's own origin, and private access to administrative routes.
+3. **Provision the backing services.** Use durable Redis over TLS with authentication, a no-eviction policy, and backup and recovery. Scope access per application in staging and production. Use a read-write-many snapshot volume for each application that uses replicas. Create each application's durable tables in its own warehouse schema using its `sql/create-sync-tables.sql`. Portal requires `warehouseSync` values for the hostname, HTTP path, catalog, schema and Secret reference. Dictionary requires `WAREHOUSE_SYNC_CATALOG`, `WAREHOUSE_SYNC_SCHEMA` and the Databricks connection secret referenced by the chart. Run the Dictionary metadata sync before testing readiness. Portal requires a real Dictionary HTTPS origin and the delegated `Dictionary.Access` scope in `PLATFORM_AUTH_DICTIONARY_SCOPE`.
+4. **Verify the cutover and recovery.** Before moving an existing installation, put writers in maintenance mode, back up the warehouse, snapshots, Redis, and previous pending jobs. Reconcile records in the old shared stream and overlays against the source application and warehouse before retiring the old keys. Validate authorized and denied personas across search, schema health, previews, and data access. In staging, demonstrate two replicas sharing writes, restore from a tested snapshot, and run install, upgrade and rollback while confirming a test pin and audit event survive. Verify the 2,400-table demo startup on the Windows host.
+5. **Collect release security evidence.** Attach the blocking dependency and image scans to the release digests. Verify live Entra SSO, MFA and app roles, Unity Catalog grants and masking, workload identity, and APIM developer onboarding and throttling. Collect security-team approval before deploying to production.
+
+### Phase 6 rollout evidence
+
+#### Four-app rehearsal from local source
+
+The rehearsal can run before Shared Platform, Admin Console, and Table Data API have hosted repositories. Place the five checkouts side by side. On Linux or in WSL with a Linux Docker engine and Buildx, install `kind`, `helm`, `kubectl`, Python 3, and Git. From the Dictionary checkout, run:
+
+```bash
+bash scripts/rehearse_phase6.sh
+```
+
+The runner uses `../dataportal`, `../data-platform-common`, `../table-data-api`, and `../admin-console` by default. Use `PORTAL_SOURCE`, `PLATFORM_COMMON_SOURCE`, `TABLE_DATA_API_SOURCE`, or `ADMIN_CONSOLE_SOURCE` to override the checkout locations. It builds the four application images and deploys the joint release, the Table Data API release, and the Admin Console release to an isolated single-node cluster. It runs the recovery checks, then removes the cluster it created. The runner prints the evidence directory with logs, source revisions, and local image IDs. Use a Docker engine with no existing kind cluster named `joint`.
+
+The companion checks verify that Admin Console can reach all three application APIs. They create a synthetic dataset policy through the Console, reject a viewer's write, check an idempotent replay, and verify that the correlated audit records reach both snapshots. They also complete a Finance export and verify that it preserves row filtering and email masking through restart, upgrade, and rollback. The kind profile uses same-node storage. Staging and production use the existing ReadWriteMany export requirement. [Kubernetes volume access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes)
+
+On December 2, 2026, the four-app rehearsal passed on a single-node Linux ARM64 kind cluster. All four images built from the local checkouts. The joint release seeded 2,400 tables and matched catalog access for all five personas. The demo sign-in check confirmed Finance access, denied HR access to the Finance table, and rejected reuse of the handoff code. The Portal pin and Dictionary audit event survived the Redis AOF restart, snapshot publication, and rollback. The companion releases preserved their audit records and the masked Finance export through sync-worker restarts and rollback. All three Helm releases exercised a configuration upgrade with their original images. The evidence directory contains `source-revisions.txt`, `image-ids.txt`, `kubernetes-recovery.log`, and `companions-recovery.log`.
+
+Once companion repositories are available, the **Verify joint deployment** workflow runs this extension when both companion repository inputs are supplied. For private checkouts, configure `COMPANIONS_READ_TOKEN`. The default branch push runs the Portal and Dictionary rehearsal.
+
+#### Staging evidence with published images
+
+The application CD workflows attach `platform-release-evidence` after publishing a scanned image. `image.json` identifies the digest and both build source revisions. For a deploy run, `rollout.json` lists the ready Deployments and Pods that use that exact digest. Review the evidence for all four apps. Where a manifest digest resolves to a platform-specific image, the Pod's runtime image ID can differ. The check compares the immutable image reference on the Pod and records the observed runtime ID.
+
+Provide each caller's registry credentials and private source checkout token. Supply `HELM_SITE_VALUES_B64` for all four apps. Portal and Dictionary map `KUBE_CONFIG` to the reusable workflow. Admin Console and Table Data API inherit `KUBECONFIG_B64` directly. Dictionary's manual CD now offers `staging` with the live values profile. For the joint package, select the Dictionary source revision that built the image and supply `portal_ref` and `platform_common_ref` from the image evidence. The package workflow checks those source revisions against the pulled image labels before smoke testing the pair.
+
+The joint deployment workflow rehearses recovery in a disposable, single-node kind cluster with development authentication. It records a fresh Portal pin and a Dictionary audit event with the workers stopped, checks both API replicas, restarts Redis against its AOF volume, and reads both records from the published DuckDB files after restarting the workers. It then runs Helm upgrade and rollback and checks the records again. Download `kubernetes-recovery.log` from `joint-deployment-reports`. The chart upgrade in this rehearsal changes configuration. Repeat install, upgrade between distinct approved image digests, and rollback on the staging cluster to exercise the release images and staging storage.
+
+To recheck the deployed digest independently with read-only Kubernetes access, run the shared-platform verifier from its checkout. Set `STAGING_CONTEXT` to the intended kubeconfig context and `APPROVED_PORTAL_IMAGE` to the full image digest reference from `image.json`. For Portal, run:
+
+```bash
+python3 scripts/verify_deployment.py --context "$STAGING_CONTEXT" \
+  --namespace data-dictionary --release dd-portal \
+  --image "$APPROVED_PORTAL_IMAGE" \
+  --components api app sync-worker --output portal-staging-rollout.json
+```
+
+Use the release's configured namespace and components for the other apps. Use `api app sync-worker` for Dictionary, `api ui sync-worker` for Admin Console, and `api worker sync-worker` for Table Data API. Keep the image and rollout evidence for the baseline, upgrade, and rollback revisions.
+
+### Local verification of the Phase 4–7 changes
+
+The five application and shared-package suites passed locally, with line coverage ranging from 85% to 91%. The four-app replica test used a single real Redis instance. Helm lint and render passed for each application and both joint profiles. Docker Compose validated the demo definitions and the release override. On local processes, Chromium passed both directions of demo sign-in and shared sign-out using the generated 2,400-table catalog. The joint API check confirmed that all five personas saw the same authorized tables in Portal and Dictionary, and that search and table details enforced access. These runs establish the local evidence for the staging gates above.
+
 ## 1. Data Portal (`/Users/nicolasleclerc/github/dataportal`)
 
 Run the standardized Streamlit + FastAPI Portal suite (zero Node/Vite build step):
@@ -125,13 +206,13 @@ python scripts/check_demo_handoff_browser.py --portal http://localhost:8000
 
 ### Full 4-App Platform Stack (`compose.full-platform.yml`)
 
-The joint Compose file builds all 4 standardized Python 3.11 + Streamlit + FastAPI images with the `platform_common` build context (`../data-platform-common`), backed by shared Redis (`dd-redis`), read-only DuckDB snapshots, and singleton `PlatformSyncWorker` containers (`dd-sync-worker`, `table-data-sync`, `admin-console-sync`, `dd-portal` sync).
+The joint Compose file builds all 4 standardized Python 3.11 + Streamlit + FastAPI images with the `platform_common` build context (`../data-platform-common`), backed by shared Redis (`dd-redis`), read-only DuckDB snapshots, and singleton `PlatformSyncWorker` containers (`dd-sync-worker`, `table-data-sync`, `admin-console-sync`, `dd-portal-sync`).
 
 ```bash
 cd /Users/nicolasleclerc/github/datadictionnary-joint-demo
 docker compose -f compose.full-platform.yml up --build -d
 docker compose -f compose.full-platform.yml ps -a
-docker compose -f compose.full-platform.yml logs --tail 100 dd-portal dd-api dd-app dd-sync-worker table-data-api table-data-worker table-data-sync admin-console admin-console-ui admin-console-sync
+docker compose -f compose.full-platform.yml logs --tail 100 dd-portal dd-portal-ui dd-portal-sync dd-api dd-app dd-sync-worker table-data-api table-data-worker table-data-sync admin-console admin-console-ui admin-console-sync
 ```
 
 Localhost service endpoints:

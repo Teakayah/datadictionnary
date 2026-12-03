@@ -1,0 +1,45 @@
+# Disposable single-node kind profile.
+platform-app:
+  environment: development
+  fullnameOverride: table-data-api
+  auth:
+    enableMockAuth: true
+    tenantId: demo-tenant
+    clientId: demo-client
+  image:
+    repository: table-data-api
+    tag: local
+    pullPolicy: Never
+  ingress:
+    enabled: false
+  hpa:
+    enabled: false
+  pdb:
+    enabled: false
+  networkPolicy:
+    enabled: false
+  persistence:
+    accessMode: ReadWriteOnce
+  redis:
+    urlSecret:
+      name: dd-demo-secrets
+      key: REDIS_URL
+    tls:
+      enabled: false
+    auth:
+      existingSecret: dd-demo-secrets
+      existingSecretKey: REDIS_PASSWORD
+  config:
+    WAREHOUSE_BACKEND: synthetic
+    EXPORT_ARTIFACT_TTL_SECONDS: "3600"
+  secrets:
+    CLIENT_SECRET: null
+    CURSOR_SIGNING_SECRET: null
+
+exportsPersistence:
+  accessMode: ReadWriteOnce
+
+exportWorker:
+  replicas: 1
+  hpa:
+    enabled: false

@@ -11,7 +11,9 @@ target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
-ignore = ["E501"]
+# Legacy Streamlit pages intentionally initialize settings before importing widgets.
+select = ["E9", "F"]
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

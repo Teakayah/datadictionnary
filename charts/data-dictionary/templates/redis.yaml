@@ -69,7 +69,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: redis
-          image: "{{ default "redis" .Values.redis.image.repository }}:{{ default "7.2.4-alpine" .Values.redis.image.tag }}"
+          image: "{{ default "redis" .Values.redis.image.repository }}:{{ default "7.4.12-alpine" .Values.redis.image.tag }}"
           imagePullPolicy: {{ default "IfNotPresent" .Values.redis.image.pullPolicy }}
           args:
             - redis-server
@@ -78,12 +78,14 @@ spec:
             - --maxmemory
             - {{ default "256mb" .Values.redis.maxmemory | quote }}
             - --maxmemory-policy
-            - allkeys-lru
+            - noeviction
             - --requirepass
             - $(REDIS_PASSWORD)
             {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
             - --port
             - "0"
+            - --tls-auth-clients
+            - "no"
             - --tls-port
             - {{ default 6379 .Values.redis.port | quote }}
             - --tls-cert-file

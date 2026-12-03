@@ -3,7 +3,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ required "set data-portal.app.demoPersonasConfigMap in the showcase profile" $portal.app.demoPersonasConfigMap }}
+  name: {{ required "set data-portal.demoPersonasConfigMap in the showcase profile" $portal.demoPersonasConfigMap }}
   namespace: {{ .Release.Namespace }}
 data:
   personas.json: |

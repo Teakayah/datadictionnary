@@ -87,7 +87,7 @@ def test_render_lineage_fullscreen_apptest():
 
 
 def test_lineage_v2_component_js_and_render():
-    from src.ui.lineage import _LINEAGE_V2_JS, render_lineage_graph
+    from src.ui.lineage import _LINEAGE_V2_JS
 
     assert "setTriggerValue" in _LINEAGE_V2_JS
     assert "doubleClick" in _LINEAGE_V2_JS

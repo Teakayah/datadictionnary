@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
-from platform_core.db import ReadOnlyDuckDBManager, build_snapshot_db
-from platform_core.outbox import WriteBehindStore, utc_now_iso
+from platform_core.db import build_snapshot_db
+from platform_core.outbox import utc_now_iso
 from platform_core.redis_client import InMemoryRedisClient
 from platform_core.sync_worker import InMemoryWarehouseSink
 
@@ -99,13 +99,14 @@ def wb_env(tmp_path, monkeypatch):
     reset_write_behind_runtime()
 
 
-def test_all_12_durable_tables_registered():
+def test_all_durable_tables_registered():
     expected = {
         "table_metadata_overrides",
         "business_name_overrides",
         "table_business_name_overrides",
         "comments",
         "audit_log",
+        "admin_audit_events",
         "user_preferences",
         "pipeline_definitions",
         "pipeline_runs",
@@ -191,7 +192,7 @@ def test_cross_replica_audit_overrides_and_comments(wb_env, monkeypatch):
     assert tree[0]["comment_text"] == "Looks good!"
 
     # Check stream:pending_sync received events
-    assert wb_env["redis"].xlen("stream:pending_sync") >= 4
+    assert wb_env["redis"].xlen(wb_env["replica1"].outbox.stream_name) >= 4
 
 
 def test_cross_replica_cms_tombstone_and_preferences_notifications_analytics(wb_env, monkeypatch):
@@ -484,18 +485,12 @@ def test_admin_router_write_behind_status_audit_trigger_and_dlq_retry(wb_env, mo
             "created_at": "2026-12-02T00:00:00+00:00",
         },
     )
+    rt = wb_env["replica1"]
+    rt.upsert("table_metadata_overrides", {"table_full_name": "cat.sch.t1", "description": "first"})
+    source_id, fields = wb_env["redis"].xrange(rt.outbox.stream_name)[-1]
+    dlq_stream = f"{rt.outbox.stream_name}:dlq"
     dlq_id = wb_env["redis"].xadd(
-        "stream:pending_sync:dlq",
-        {
-            "op": "upsert",
-            "table": "table_metadata_overrides",
-            "pk_field": "table_full_name",
-            "pk_value": "cat.sch.t1",
-            "payload_json": '{"table_full_name":"cat.sch.t1"}',
-            "source_stream_id": "99-0",
-            "attempts": "3",
-            "error": "RuntimeError",
-        },
+        dlq_stream, {**fields, "source_stream_id": source_id, "attempts": "3", "error": "RuntimeError"},
     )
 
     client = TestClient(app)
@@ -522,7 +517,12 @@ def test_admin_router_write_behind_status_audit_trigger_and_dlq_retry(wb_env, mo
     retry_ok = client.post(f"/api/v1/admin/sync/retry/{dlq_id}", headers=op_headers)
     assert retry_ok.status_code == 200
     assert retry_ok.json()["status"] == "retried"
-    assert wb_env["redis"].xlen("stream:pending_sync:dlq") == 0
+    assert wb_env["redis"].xlen(dlq_stream) == 0
+
+    outdated = wb_env["redis"].xadd(dlq_stream, fields)
+    rt.upsert("table_metadata_overrides", {"table_full_name": "cat.sch.t1", "description": "newer"})
+    assert client.post(f"/api/v1/admin/sync/retry/{outdated}", headers=op_headers).status_code == 409
+    assert wb_env["redis"].xlen(dlq_stream) == 1
 
     retry_missing = client.post("/api/v1/admin/sync/retry/missing-id", headers=op_headers)
     assert retry_missing.status_code == 404
@@ -573,3 +573,45 @@ def test_platform_auth_and_browser_auth_router_and_hmac_claims(monkeypatch):
         r_cb = client.get("/api/v1/auth/callback?code=c&state=s", follow_redirects=False)
         assert r_cb.status_code == 303
         fake_ba.callback.assert_called_once()
+
+
+def test_first_worker_snapshot_preserves_columns_used_by_catalog_joins(wb_env, tmp_path):
+    from src.sync.write_behind_worker import build_dictionary_sync_worker, run_write_behind_cycle
+
+    runtime = wb_env["replica1"]
+    worker = build_dictionary_sync_worker(runtime=runtime, sink=InMemoryWarehouseSink())
+    snapshot = tmp_path / "empty.duckdb"
+    run_write_behind_cycle(
+        worker, snapshot_path=snapshot, duckdb_manager=runtime.snapshot, rebuild_snapshot=True,
+    )
+    assert runtime.snapshot.query(
+        "SELECT table_full_name, description, steward_email FROM table_metadata_overrides"
+    ) == []
+    assert runtime.snapshot.query(
+        "SELECT table_full_name, column_name, definition FROM business_name_overrides"
+    ) == []
+
+
+def test_daemon_retries_initial_snapshot_after_redis_startup_failure(wb_env, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    from src.sync import daemon, write_behind_worker
+
+    stop = Event()
+    monkeypatch.setattr(daemon, "_stop_event", stop)
+    monkeypatch.setattr(stop, "wait", lambda _seconds: False)
+    monkeypatch.setenv("DUCKDB_USER_DATA_PATH", str(wb_env["replica1"].snapshot_path))
+
+    rebuilds = []
+
+    def run_cycle(_worker, *, snapshot_path, duckdb_manager, rebuild_snapshot):
+        rebuilds.append(rebuild_snapshot)
+        if len(rebuilds) == 1:
+            raise ConnectionError("Redis has not started")
+        stop.set()
+        return SimpleNamespace(acked=0), object()
+
+    monkeypatch.setattr(write_behind_worker, "run_write_behind_cycle", run_cycle)
+    assert daemon._run_write_behind() == 0
+    assert rebuilds == [True, True]

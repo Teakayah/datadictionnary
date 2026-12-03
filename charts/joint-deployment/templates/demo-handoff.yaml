@@ -9,6 +9,20 @@ type: Opaque
 data:
   key: {{ if $existing }}{{ index $existing.data "key" | quote }}{{ else }}{{ randAlphaNum 64 | b64enc | quote }}{{ end }}
 ---
+{{ $redisSecret := lookup "v1" "Secret" .Release.Namespace "dd-demo-secrets" -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dd-demo-secrets
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  REDIS_PASSWORD: {{ if $redisSecret }}{{ index $redisSecret.data "REDIS_PASSWORD" | quote }}{{ else }}{{ randAlphaNum 48 | b64enc | quote }}{{ end }}
+  REDIS_URL: {{ "redis://dd-redis:6379/0" | b64enc | quote }}
+{{- $dictionary := index .Subcharts "data-dictionary" }}
+{{- $portal := index (index .Subcharts "data-portal").Subcharts "platform-app" }}
+{{- if $dictionary.Values.networkPolicy.enabled }}
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -17,20 +31,20 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: data-dictionary
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- include "platform-app.selectorLabels" $dictionary | nindent 6 }}
       app.kubernetes.io/component: app
   policyTypes: [Egress]
   egress:
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: data-portal
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: portal
+              {{- include "platform-app.selectorLabels" $portal | nindent 14 }}
+              app.kubernetes.io/component: api
       ports:
         - protocol: TCP
           port: 8000
+{{- end }}
+{{- if $portal.Values.networkPolicy.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -40,18 +54,17 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: data-portal
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: portal
+      {{- include "platform-app.selectorLabels" $portal | nindent 6 }}
+      app.kubernetes.io/component: api
   policyTypes: [Ingress]
   ingress:
     - from:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: data-dictionary
-              app.kubernetes.io/instance: {{ .Release.Name }}
+              {{- include "platform-app.selectorLabels" $dictionary | nindent 14 }}
               app.kubernetes.io/component: app
       ports:
         - protocol: TCP
           port: 8000
+{{- end }}
 {{- end }}

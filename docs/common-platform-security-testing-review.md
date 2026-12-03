@@ -3,7 +3,7 @@
 **Date:** 2026-12-02  
 **Branch:** `feat/common-platform` (all 5 repositories)  
 **Reviewer Role:** `@sec-test-guardian` (Security & Testing Coverage Guardian)  
-**Status:** **APPROVED (local verification gate passed across all 5 repositories; live-cloud staging items remain open in `TODO.md`)**
+**Status:** Historical review of the baseline revisions below. Production security approval is pending for the release images and staging configuration. The [current deployment gates](joint-test-runbook.md#phase-47-deployment-gates) track the remaining evidence.
 
 ---
 

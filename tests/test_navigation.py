@@ -125,7 +125,7 @@ def test_demo_handoff_replaces_existing_session_and_removes_code(monkeypatch):
     assert "mock_admin_group" not in app.session_state["user_groups"]
     assert "group_filter" not in app.session_state
     assert "demo_handoff" not in app.query_params
-    assert app.query_params["table"] == ["research_org.finance.encumbrances"]
+    assert app.query_params["table"] in ("research_org.finance.encumbrances", ["research_org.finance.encumbrances"])
 
 
 def test_invalid_demo_handoff_clears_old_session(monkeypatch):

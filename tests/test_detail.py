@@ -1,7 +1,6 @@
 import json
 from unittest.mock import MagicMock, patch
 
-import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 # --- Unit Tests (Mocks) ---

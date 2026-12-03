@@ -21,8 +21,8 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from platform_ui.chrome import (
-    LOGO_MARK_SVG,
-    MS_LOGO_SVG,
+    LOGO_MARK_SVG as LOGO_MARK_SVG,
+    MS_LOGO_SVG as MS_LOGO_SVG,
     build_brand_logo_html,
     build_header_observer_js,
 )

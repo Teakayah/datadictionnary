@@ -52,7 +52,7 @@ services:
       - demo-handoff:/demo-handoff
 
   dd-redis:
-    image: redis:7.2.4-alpine
+    image: redis:7.4.12-alpine
     command:
       - redis-server
       - --appendonly
@@ -76,10 +76,12 @@ services:
     environment:
       <<: [*dictionary-common-env, *redis-common-env]
       DUCKDB_READ_ONLY: "true"
-      DUCKDB_USER_DATA_PATH: /tmp/api-user-data.duckdb
+      WRITE_BEHIND_ENABLED: "true"
+      DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       ADMIN_GROUPS: mock_admin_group,admin_group
     volumes:
       - catalog:/catalog:ro
+      - dictionary-state:/data:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
@@ -125,9 +127,7 @@ services:
       context: ${PORTAL_SOURCE:-../dataportal}
       additional_contexts:
         platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
-    ports:
-      - "127.0.0.1:8000:8000"
-    environment:
+    environment: &portal-env
       <<: *redis-common-env
       ENVIRONMENT: development
       ENABLE_MOCK_AUTH: "true"
@@ -136,10 +136,10 @@ services:
       DD_APP_URL: http://localhost:8501
       DD_DEMO_PERSONAS_PATH: /app/demo/personas.json
       DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
-      USER_DATA_PATH: /data/portal.duckdb
-      ALLOWED_ORIGINS: http://localhost:8000,http://127.0.0.1:8000,http://localhost:8010
-    volumes:
-      - portal-state:/data
+      PORTAL_SNAPSHOT_PATH: /data/portal.duckdb
+      ALLOWED_ORIGINS: http://localhost:8000,http://127.0.0.1:8000
+    volumes: &portal-read-volumes
+      - portal-state:/data:ro
       - demo-handoff:/demo-handoff:ro
       - type: bind
         source: ./src/demo/personas.json
@@ -152,13 +152,74 @@ services:
       interval: 5s
       timeout: 3s
       start_period: 15s
-      retries: 10
+      retries: 15
     depends_on:
+      dd-portal-sync:
+        condition: service_healthy
       dd-seed:
         condition: service_completed_successfully
+      dd-api:
+        condition: service_healthy
+
+  dd-portal-sync:
+    image: joint-demo-portal:local
+    pull_policy: never
+    command: ["python", "-m", "src.sync_worker"]
+    environment:
+      <<: *redis-common-env
+      ENVIRONMENT: development
+      DEMO_DATA: "true"
+      PORTAL_SNAPSHOT_PATH: /data/portal.duckdb
+    volumes:
+      - portal-state:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from src.db import check_readiness; check_readiness()"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 15
+    depends_on:
       dd-redis:
         condition: service_healthy
-      dd-api:
+
+  dd-portal-ui:
+    image: joint-demo-portal:local
+    pull_policy: never
+    command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    environment:
+      <<: *portal-env
+      PORTAL_API_URL: http://dd-portal:8000
+    volumes: *portal-read-volumes
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 12
+    depends_on:
+      dd-portal:
+        condition: service_healthy
+
+  dd-portal-web:
+    image: nginx:stable-alpine
+    user: "101:101"
+    entrypoint: ["nginx"]
+    command: ["-c", "/etc/nginx/demo.conf", "-g", "daemon off;"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    ports:
+      - "127.0.0.1:8000:8080"
+    volumes:
+      - ./deploy/demo/portal-nginx.conf:/etc/nginx/demo.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    depends_on:
+      dd-portal-ui:
         condition: service_healthy
 
   dd-app:
@@ -169,6 +230,7 @@ services:
     environment:
       <<: [*dictionary-common-env, *redis-common-env]
       DUCKDB_READ_ONLY: "true"
+      WRITE_BEHIND_ENABLED: "true"
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       PORTAL_BASE_URL: http://dd-portal:8000
       TABLE_DATA_API_URL: http://table-data-api:8000
@@ -181,7 +243,7 @@ services:
       EDITOR_GROUPS: mock_admin_group,admin_group,finance_group,research_group,hr_group,it_group
     volumes:
       - catalog:/catalog:ro
-      - dictionary-state:/data
+      - dictionary-state:/data:ro
       - demo-handoff:/demo-handoff:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8501/_stcore/health"]

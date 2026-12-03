@@ -274,7 +274,7 @@ def test_search_business_name_editor_click():
              patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
              patch("src.pages.search.run_query", return_value=pd.DataFrame(columns=["grant_group_0", "principal", "privilege"])), \
              patch("src.pages.search._pref_upsert"), \
-             patch("src.pages.search.render_unified_table_editor") as mock_unified, \
+             patch("src.pages.search.render_unified_table_editor"), \
              patch("src.pages.search.t", side_effect=lambda k, **kw: k):
              _render_detail_panel(row, "main.sales.orders", ())
 

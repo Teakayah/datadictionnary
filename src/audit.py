@@ -986,7 +986,8 @@ def get_table_steward(table_full_name: str) -> str:
                     if val:
                         return val
             cursor.execute(
-                f"SELECT steward_email FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata "
+                # Catalog and schema are fixed constants; the lookup value is bound.
+                f"SELECT steward_email FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata "  # nosec B608
                 f"WHERE full_name = %(full_name)s LIMIT 1",
                 {"full_name": table_full_name},
             )

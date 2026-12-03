@@ -1,6 +1,6 @@
 """Common-platform Sync Worker integration for Data Dictionary.
 
-Drains ``stream:pending_sync`` via ``platform_core.sync_worker.PlatformSyncWorker``
+Drains ``dictionary:stream:pending_sync`` via ``platform_core.sync_worker.PlatformSyncWorker``
 into the SQL Data Warehouse (or an in-memory sink in dev/test environments),
 rebuilds the read-only DuckDB snapshot via ``build_snapshot_db``, and prunes
 committed Redis overlays.
@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Sequence
+from urllib.parse import urlsplit
 
+from platform_core.config import ConfigError, get_environment
 from platform_core.db import ReadOnlyDuckDBManager
 from platform_core.outbox import WriteBehindStore, utc_now_iso
 from platform_core.redis_client import RedisClient
@@ -21,15 +24,17 @@ from platform_core.sync_worker import (
     DrainResult,
     InMemoryWarehouseSink,
     PlatformSyncWorker,
+    RedisDemoWarehouseSink,
     SnapshotRebuildResult,
     SyncOperation,
     WarehouseSink,
 )
 
-from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.db.write_behind import (
+    DURABLE_TABLE_PKS,
     DURABLE_TABLES,
     DictionaryWriteBehindRuntime,
+    dictionary_outbox,
     get_write_behind_runtime,
 )
 
@@ -39,7 +44,7 @@ log = logging.getLogger("sync_daemon.write_behind")
 class DictionaryWarehouseSink:
     """WarehouseSink wrapping ``DatabricksSQLWarehouseSink`` or ``InMemoryWarehouseSink``.
 
-    Persists all 12 durable Dictionary tables via idempotent MERGE/DELETE and
+    Persists the durable Dictionary tables via idempotent MERGE/DELETE and
     optionally forwards Unity Catalog comment/tag updates when Databricks is
     configured.
     """
@@ -48,9 +53,10 @@ class DictionaryWarehouseSink:
         self,
         delegate: WarehouseSink | None = None,
         *,
-        catalog: str = CATALOG_CACHE,
-        schema: str = SCHEMA_CACHE,
+        catalog: str = "",
+        schema: str = "",
         push_uc_metadata: bool = True,
+        redis: RedisClient | None = None,
     ) -> None:
         if delegate is not None:
             self.delegate = delegate
@@ -58,14 +64,20 @@ class DictionaryWarehouseSink:
             host = os.getenv("DATABRICKS_HOST", "").strip()
             http_path = os.getenv("DATABRICKS_HTTP_PATH", "").strip()
             token = os.getenv("DATABRICKS_TOKEN", "").strip()
-            if host and http_path and token:
+            catalog = catalog or os.getenv("WAREHOUSE_SYNC_CATALOG", "").strip()
+            schema = schema or os.getenv("WAREHOUSE_SYNC_SCHEMA", "").strip()
+            if get_environment() != "development" and host and http_path and token and catalog and schema:
                 self.delegate = DatabricksSQLWarehouseSink(
                     catalog=catalog,
                     schema=schema,
-                    server_hostname=host,
+                    server_hostname=urlsplit(host if "://" in host else f"https://{host}").hostname,
                     http_path=http_path,
                     access_token=token,
                 )
+            elif get_environment() != "development":
+                raise ConfigError("Dictionary sync requires a dedicated Databricks catalog, schema, host, SQL path, and credential.")
+            elif redis is not None:
+                self.delegate = RedisDemoWarehouseSink(redis, key_prefix="dictionary:demo-warehouse", tables=DURABLE_TABLES)
             else:
                 self.delegate = InMemoryWarehouseSink()
         self.push_uc_metadata = push_uc_metadata
@@ -127,15 +139,36 @@ def build_dictionary_sync_worker(
     resolved_redis = redis_client or (rt.redis if rt is not None else None)
     if resolved_redis is None:
         raise RuntimeError("Redis client is required to initialize PlatformSyncWorker.")
-    resolved_outbox = outbox or (rt.outbox if rt is not None else WriteBehindStore(resolved_redis))
-    resolved_sink = sink or DictionaryWarehouseSink()
+    resolved_outbox = outbox or (rt.outbox if rt is not None else dictionary_outbox(resolved_redis))
+    resolved_sink = sink or DictionaryWarehouseSink(redis=resolved_redis)
     return PlatformSyncWorker(
         redis_client=resolved_redis,
         sink=resolved_sink,
         outbox=resolved_outbox,
+        stream_name=resolved_outbox.stream_name,
+        dlq_stream=f"{resolved_outbox.stream_name}:dlq",
         group_name=os.getenv("SYNC_WORKER_GROUP", "dd-sync-workers"),
         consumer_name=os.getenv("SYNC_WORKER_CONSUMER", "dd-sync-worker-1"),
     )
+
+
+@lru_cache(maxsize=1)
+def _snapshot_columns() -> dict[str, dict[str, str]]:
+    """Preserve Dictionary SQL joins when the warehouse or demo tables are empty."""
+    import duckdb
+
+    from src.db.duckdb_adapter import _initialize_schema
+
+    columns = {table: {primary_key: "VARCHAR"} for table, primary_key in DURABLE_TABLE_PKS.items()}
+    with duckdb.connect(":memory:") as connection:
+        connection.execute("CREATE SCHEMA user_data")
+        _initialize_schema(connection)
+        for table, column, dtype in connection.execute(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'user_data'",
+        ).fetchall():
+            if table in columns:
+                columns[table][column] = dtype
+    return columns
 
 
 def run_write_behind_cycle(
@@ -154,6 +187,7 @@ def run_write_behind_cycle(
             snapshot_path,
             tables,
             duckdb_manager=duckdb_manager,
+            table_columns=_snapshot_columns(),
         )
     try:
         worker.outbox.write_upsert(

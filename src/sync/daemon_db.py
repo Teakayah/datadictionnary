@@ -72,7 +72,8 @@ class DaemonConn:
                 END
             """
             cursor.execute(
-                f"SELECT sync_id, sync_type, table_full_name, payload_json, attempts, queued_by "
+                # The ORDER BY fragment is static; pagination and limits are bound.
+                f"SELECT sync_id, sync_type, table_full_name, payload_json, attempts, queued_by "  # nosec B608
                 f"FROM user_data.pending_sync "
                 f"WHERE status = 'pending' AND attempts < %(max)s "
                 f"ORDER BY {priority_sql} ASC, queued_at ASC LIMIT %(limit)s",

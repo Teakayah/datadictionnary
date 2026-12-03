@@ -1,5 +1,7 @@
+ARG PYTHON_IMAGE=python:3.11-slim
+
 # ─── Stage 1: builder ────────────────────────────────────────────────────────
-FROM python:3.11-slim AS builder
+FROM ${PYTHON_IMAGE} AS builder
 
 WORKDIR /build
 
@@ -12,14 +14,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy and install Python dependencies into a prefix directory
 COPY requirements.txt constraints.txt ./
-RUN grep -vE '^(platform-core|platform-ui)\b' requirements.txt > /tmp/requirements-pypi.txt \
-    && pip install --upgrade pip \
-    && pip install --prefix=/install --no-cache-dir -c constraints.txt -r /tmp/requirements-pypi.txt \
-    && rm -f /tmp/requirements-pypi.txt
-
+COPY --from=platform_common /packages/platform-core ./platform-core
+COPY --from=platform_common /packages/platform-ui ./platform-ui
+COPY --from=platform_common /constraints/platform-constraints.txt ./platform-constraints.txt
+RUN pip install --prefix=/install --no-cache-dir \
+        -c constraints.txt -c platform-constraints.txt -r requirements.txt \
+        ./platform-core ./platform-ui
 
 # ─── Stage 2: final ──────────────────────────────────────────────────────────
-FROM python:3.11-slim AS final
+FROM ${PYTHON_IMAGE} AS final
 
 # Install curl for the healthcheck
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -71,13 +74,7 @@ CMD ["streamlit", "run", "app.py", \
      "--server.address=0.0.0.0", \
      "--server.headless=true"]
 
-# Build with --target platform-auth --build-context platform_common=../data-platform-common.
+# Compatibility target used by the joint demo.
 FROM final AS platform-auth
-USER root
-COPY --from=platform_common /packages/platform-core /tmp/platform-core
-COPY --from=platform_common /packages/platform-ui /tmp/platform-ui
-RUN pip install --no-cache-dir --no-deps /tmp/platform-core /tmp/platform-ui \
-    && rm -rf /tmp/platform-core /tmp/platform-ui
-USER appuser
 
 FROM final AS default

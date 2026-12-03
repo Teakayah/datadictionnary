@@ -46,7 +46,8 @@ def get_table_comments(object_name: str) -> list:
         tbl = "user_data.comments" if _duckdb_available() else f"{CATALOG_CACHE}.{SCHEMA_CACHE}.comments"
         with conn.cursor() as cursor:
             cursor.execute(
-                f"SELECT comment_id, author_name, author_email, comment_text, created_at, parent_comment_id "
+                # The table is selected from internal names; the object name is bound.
+                f"SELECT comment_id, author_name, author_email, comment_text, created_at, parent_comment_id "  # nosec B608
                 f"FROM {tbl} "
                 f"WHERE object_name = %(object_name)s ORDER BY created_at ASC",
                 {"object_name": object_name},
@@ -209,7 +210,8 @@ def _fetch_comment_author_email(comment_id: str) -> str:
         tbl = "user_data.comments" if _duckdb_available() else f"{CATALOG_CACHE}.{SCHEMA_CACHE}.comments"
         with conn.cursor() as cursor:
             cursor.execute(
-                f"SELECT author_email FROM {tbl} "
+                # The table is selected from internal names; the comment ID is bound.
+                f"SELECT author_email FROM {tbl} "  # nosec B608
                 f"WHERE comment_id = %(comment_id)s LIMIT 1",
                 {"comment_id": comment_id},
             )
@@ -324,7 +326,8 @@ def save_comment(
                 )
             else:
                 cursor.execute(
-                    f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.comments "
+                    # Catalog and schema are fixed constants; inserted values are bound.
+                    f"INSERT INTO {CATALOG_CACHE}.{SCHEMA_CACHE}.comments "  # nosec B608
                     f"(comment_id, object_type, object_name, comment_text, author_name, author_email, "
                     f"created_at, steward_email, parent_comment_id) "
                     f"VALUES (%(comment_id)s, %(object_type)s, %(object_name)s, %(comment_text)s, "

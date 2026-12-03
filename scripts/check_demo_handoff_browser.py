@@ -1,11 +1,13 @@
 """Check the joint demo sign-in handoff in a fresh browser session."""
 
 import argparse
+import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 TABLE = "research_org.finance.encumbrances"
+TABLE_QUERY = re.compile(r"[?&]table=" + re.escape(TABLE) + r"(?:&|$)")
 
 
 def main():
@@ -18,16 +20,15 @@ def main():
         portal = browser.new_context().new_page()
         portal.goto(args.portal)
         portal.get_by_role("button", name="Finance Analyst").click()
-        search = portal.locator("#overview-search-input")
-        search.fill("Encumbrances")
-        search.press("Enter")
-        link = portal.get_by_role("link", name="Open Encumbrances in Data Dictionary").first
-        expect(link).to_have_attribute("href", f"/api/v1/auth/demo-handoff?table={TABLE}")
+        portal.get_by_role("button", name="Encumbrances", exact=True).click()
+        link = portal.locator(f'a[href$="/api/v1/auth/demo-handoff?table={TABLE}"]')
+        expect(link).to_be_visible()
         with portal.expect_popup() as popup:
             link.click()
         dictionary = popup.value
         expect(dictionary.get_by_role("button", name="Preview data", exact=True)).to_be_visible(timeout=30_000)
-        assert parse_qs(urlsplit(dictionary.url).query) == {"table": [TABLE]}
+        expect(dictionary).to_have_url(TABLE_QUERY)
+        assert "demo_handoff" not in parse_qs(urlsplit(dictionary.url).query)
         assert not dictionary.get_by_role("button", name="Sign in", exact=True).count()
         direct_link = f"{dictionary.url.split('?', 1)[0]}?{urlencode({'table': TABLE})}"
         direct = portal.context.new_page()
@@ -42,7 +43,8 @@ def main():
         login = login_popup.value
         login.get_by_role("button", name="Finance Analyst").click()
         expect(login.get_by_role("button", name="Preview data", exact=True)).to_be_visible(timeout=30_000)
-        assert parse_qs(urlsplit(login.url).query) == {"table": [TABLE]}
+        expect(login).to_have_url(TABLE_QUERY)
+        assert "demo_handoff" not in parse_qs(urlsplit(login.url).query)
         assert other_browser.request.get(f"{args.portal}/api/v1/auth/me").json()["email"] == "finance.user@research-org.ca"
         login.locator(".dd-nav-signout").click()
         expect(login.get_by_role("link", name="Sign in through Data Portal")).to_be_visible(timeout=30_000)

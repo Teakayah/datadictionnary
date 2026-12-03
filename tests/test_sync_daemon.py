@@ -667,6 +667,6 @@ def test_daemon_loop_graceful_exit_and_drained_with_wait():
          patch("src.sync.daemon.run_dr_resync", create=True), \
          patch("src.sync.daemon._process_sync_queue", return_value=5, create=True), \
          patch("src.sync.daemon._record_heartbeat"), \
-         patch("time.sleep") as mock_sleep:
+         patch("time.sleep"):
 
          assert run(once=True) == 0

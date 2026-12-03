@@ -129,6 +129,30 @@ def test_health_ready_returns_200(client):
     assert resp.json() == {"status": "ok"}
 
 
+def test_write_behind_readiness_waits_for_catalog_and_user_data(client, monkeypatch, tmp_path):
+    from platform_core.db import build_snapshot_db
+    from platform_core.redis_client import InMemoryRedisClient
+    from src.api.routers import health
+    from src.db.write_behind import DictionaryWriteBehindRuntime
+
+    catalog = tmp_path / "catalog.duckdb"
+    snapshot = tmp_path / "user-data.duckdb"
+    runtime = DictionaryWriteBehindRuntime(redis_client=InMemoryRedisClient(), snapshot_path=snapshot)
+    monkeypatch.setattr(health, "DUCKDB_PATH", str(catalog))
+    monkeypatch.setattr(health, "write_behind_active", lambda: True)
+    monkeypatch.setattr(health, "get_write_behind_runtime", lambda: runtime)
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/health/ready").status_code == 503
+    build_snapshot_db(catalog, {}, "2026-12-01T00:00:00+00:00")
+    assert client.get("/health/ready").status_code == 503
+    build_snapshot_db(snapshot, {}, "2026-12-01T00:00:00+00:00")
+    try:
+        assert client.get("/health/ready").status_code == 200
+    finally:
+        runtime.snapshot.close()
+
+
+
 # ── Search ────────────────────────────────────────────────────────────────────
 
 def test_search_requires_auth(client_no_auth):
