@@ -20,7 +20,8 @@ def main():
         portal = browser.new_context().new_page()
         portal.goto(args.portal)
         portal.get_by_role("button", name="Finance Analyst").click()
-        portal.get_by_role("button", name="Encumbrances", exact=True).click()
+        featured = portal.locator(".st-key-portal_featured_section")
+        featured.get_by_role("button", name="Encumbrances", exact=True).click()
         link = portal.locator(f'a[href$="/api/v1/auth/demo-handoff?table={TABLE}"]')
         expect(link).to_be_visible()
         with portal.expect_popup() as popup:
