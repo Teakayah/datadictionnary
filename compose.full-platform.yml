@@ -305,6 +305,22 @@ services:
       table-data-api:
         condition: service_healthy
 
+  # Repair ownership on both new volumes and volumes created by earlier demo runs.
+  table-data-snapshot-init:
+    image: table-data-api:local
+    pull_policy: never
+    user: "0:0"
+    command: ["chown", "10001:10001", "/app/data/snapshots"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - table-api-snapshots:/app/data/snapshots
+    healthcheck:
+      disable: true
+
   table-data-sync:
     image: table-data-api:local
     pull_policy: never
@@ -320,6 +336,8 @@ services:
     depends_on:
       table-data-api:
         condition: service_healthy
+      table-data-snapshot-init:
+        condition: service_completed_successfully
 
   admin-console:
     image: admin-console:local

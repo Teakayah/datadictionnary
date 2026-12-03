@@ -225,3 +225,17 @@ def test_compose_full_platform_is_pure_python_with_redis_aof_and_sync_worker():
     assert "dd-sync-worker" in services
     worker_cmd = " ".join(str(part) for part in services["dd-sync-worker"]["command"])
     assert "src.sync.daemon" in worker_cmd
+
+
+def test_compose_table_data_sync_waits_for_snapshot_volume_ownership():
+    compose_path = REPO_ROOT / "compose.full-platform.yml"
+    services = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
+    sync = services["table-data-sync"]
+    initializer = services["table-data-snapshot-init"]
+
+    assert sync["depends_on"]["table-data-snapshot-init"]["condition"] == "service_completed_successfully"
+    assert sync["volumes"] == initializer["volumes"]
+    assert initializer["network_mode"] == "none"
+    assert initializer["cap_add"] == ["CHOWN"]
+    for reader in ("table-data-api", "table-data-worker"):
+        assert f"{sync['volumes'][0]}:ro" in services[reader]["volumes"]

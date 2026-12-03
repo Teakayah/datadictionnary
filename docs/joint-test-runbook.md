@@ -65,7 +65,7 @@ docker compose -f compose.full-platform.yml up --build --wait --wait-timeout 600
 docker compose -f compose.full-platform.yml ps -a
 ```
 
-The one-time `dd-seed` container should show `Exited (0)`. Open [Portal](http://localhost:8000), [Dictionary](http://localhost:8501), [Admin Console](http://localhost:8010), and [Table Data API Swagger](http://localhost:8090/docs) on the VM. Verify catalog access across the five demo personas with:
+The one-time `dd-seed` and `table-data-snapshot-init` containers should show `Exited (0)`. The snapshot initializer prepares the named volume for the Table Data API sync worker and also repairs ownership on volumes from earlier demo runs. Open [Portal](http://localhost:8000), [Dictionary](http://localhost:8501), [Admin Console](http://localhost:8010), and [Table Data API Swagger](http://localhost:8090/docs) on the VM. Verify catalog access across the five demo personas with:
 
 ```powershell
 docker compose -f compose.full-platform.yml exec -T dd-api python scripts/check_joint_demo.py --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080
