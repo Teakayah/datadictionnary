@@ -125,10 +125,18 @@ def test_ci_and_cd_pipelines_use_reusable_workflows_and_helm():
 
     ci_text = ci_path.read_text(encoding="utf-8")
     assert "data-platform-common/.github/workflows/reusable-python-ci.yml" in ci_text
+    assert re.search(
+        r"uses:\s*Teakayah/data-platform-common/\.github/workflows/reusable-python-ci\.yml@[0-9a-f]{40}\b",
+        ci_text,
+    )
     assert "k8s/" not in ci_text
 
     cd_text = cd_path.read_text(encoding="utf-8")
     assert "data-platform-common/.github/workflows/reusable-helm-cd.yml" in cd_text
+    assert re.search(
+        r"uses:\s*Teakayah/data-platform-common/\.github/workflows/reusable-helm-cd\.yml@[0-9a-f]{40}\b",
+        cd_text,
+    )
     assert "charts/data-dictionary" in cd_text
     assert "k8s/" not in cd_text
 

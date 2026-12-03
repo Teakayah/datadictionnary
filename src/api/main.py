@@ -132,7 +132,8 @@ class _MCPAuthMiddleware:
             await self._reject(send, 500, "Authentication service misconfigured")
             return
         except ValueError as exc:
-            await self._reject(send, 401, str(exc))
+            logger.warning("MCP token rejected: %s", exc)
+            await self._reject(send, 401, "Invalid or expired token")
             return
 
         token = _current_user.set(user)

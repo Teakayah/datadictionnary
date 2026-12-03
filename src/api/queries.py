@@ -136,7 +136,9 @@ def get_table_details(full_name: str, groups: tuple[str, ...]) -> pd.DataFrame |
                COALESCE(ob.definition, c.comment) AS description
         FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.columns_metadata c
         LEFT JOIN {col_ovr} ob
-          ON ob.table_full_name = c.table_full_name AND ob.column_name = c.column_name
+          ON ob.table_full_name = c.table_full_name
+         AND ob.column_name = c.column_name
+         AND ob.status = 'published'
         WHERE c.table_full_name = %(fn)s
         ORDER BY c.column_name
     """  # nosec B608
@@ -265,7 +267,10 @@ def search_metadata(query: str, groups: tuple[str, ...]) -> pd.DataFrame:
         JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON c.table_full_name = p.table_full_name
         JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata t ON c.table_full_name = t.full_name
         LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq ON c.table_full_name = dq.table_full_name
-        LEFT JOIN {col_ovr} ob ON ob.table_full_name = c.table_full_name AND ob.column_name = c.column_name
+        LEFT JOIN {col_ovr} ob
+          ON ob.table_full_name = c.table_full_name
+         AND ob.column_name = c.column_name
+         AND ob.status = 'published'
         WHERE (
             LOWER(COALESCE(c.column_name, '')) LIKE LOWER(%(q)s)
             OR LOWER(COALESCE(c.comment, '')) LIKE LOWER(%(q)s)

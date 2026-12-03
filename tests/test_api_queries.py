@@ -421,3 +421,63 @@ class TestDuckDBExecution:
             hits = search_metadata("Encumbrances", ("finance_group",))
             assert "research_org.finance.encumbrances" in set(hits["full_name"])
             assert get_table_metadata("research_org.finance.encumbrances", ("hr_group",)) is None
+
+    def test_pending_column_overrides_excluded_from_details_and_search(self, monkeypatch):
+        import duckdb
+        from src.db.duckdb_adapter import _initialize_schema, _to_duckdb_sql
+
+        with duckdb.connect() as db:
+            db.execute("ATTACH ':memory:' AS data_governance")
+            db.execute("ATTACH ':memory:' AS user_data")
+            _initialize_schema(db)
+            db.execute("CREATE SCHEMA data_governance.dictionary_cache")
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.tables_metadata AS
+                SELECT
+                    'cat.fin.orders' AS full_name,
+                    'cat' AS catalog_name,
+                    'fin' AS schema_name,
+                    'orders' AS table_name,
+                    'MANAGED' AS table_type,
+                    'Orders table' AS comment,
+                    TIMESTAMP '2026-01-15 10:00:00' AS updated_at,
+                    'steward@example.com' AS steward_email
+            """)
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.columns_metadata AS
+                SELECT 'cat.fin.orders' AS table_full_name, 'id' AS column_name, 'BIGINT' AS data_type, 'Base ID comment' AS comment
+                UNION ALL
+                SELECT 'cat.fin.orders', 'amount', 'DOUBLE', 'Base amount comment'
+            """)
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.permissions_cache AS
+                SELECT 'cat.fin.orders' AS table_full_name, 'finance_group' AS principal, 'SELECT' AS privilege
+            """)
+            db.execute("""
+                CREATE TABLE data_governance.dictionary_cache.data_quality_cache AS
+                SELECT 'cat.fin.orders' AS table_full_name, '95%' AS dq_score, 'PASS' AS last_run_status, '1h' AS freshness
+            """)
+            db.execute("""
+                INSERT INTO user_data.business_name_overrides
+                    (table_full_name, column_name, business_name, definition, edited_by, status)
+                VALUES
+                    ('cat.fin.orders', 'id', 'Published ID', 'Published ID def', 'admin', 'published'),
+                    ('cat.fin.orders', 'amount', 'Secret Draft Amount', 'Unapproved draft def', 'editor', 'pending_approval')
+            """)
+
+            monkeypatch.setattr("src.api.queries._duckdb_available", lambda: True)
+            monkeypatch.setattr(
+                "src.api.queries._base_run_query",
+                lambda sql, params=None: db.execute(*_to_duckdb_sql(sql, params or {})).fetchdf(),
+            )
+
+            cols = get_table_details("cat.fin.orders", ("finance_group",))
+            assert cols is not None
+            desc_map = dict(zip(cols["column_name"], cols["description"]))
+            assert desc_map["id"] == "Published ID def"
+            assert desc_map["amount"] == "Base amount comment"
+
+            draft_hits = search_metadata("Secret Draft Amount", ("finance_group",))
+            assert draft_hits.empty
+            pub_hits = search_metadata("Published ID", ("finance_group",))
+            assert "Published ID" in set(pub_hits["name"])

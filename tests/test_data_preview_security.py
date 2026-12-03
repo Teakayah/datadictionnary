@@ -165,6 +165,7 @@ def test_render_data_sample_prod_forwards_caller_token_without_logging_secrets(m
             "Accept": "application/json",
         },
         timeout=10,
+        trust_env=False,
     )
     assert len(at.dataframe) == 1
     log_blob = "\n".join(r.getMessage() for r in caplog.records)
@@ -194,3 +195,27 @@ def test_render_data_sample_prod_403_returns_unauthorized(monkeypatch):
 
     assert len(at.dataframe) == 0
     assert at.error[0].value == EN_LOCALE["detail"]["unauthorized"]
+
+
+def test_render_data_sample_blocks_http_table_data_api_in_production(monkeypatch):
+    """Non-development environments must refuse plain http:// TABLE_DATA_API_URL."""
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("DEMO_DATA", "false")
+    monkeypatch.setenv("ENABLE_LIVE_DATA_PREVIEW", "true")
+    monkeypatch.setenv("TABLE_DATA_API_URL", "http://table-data.internal")
+
+    def app():
+        import streamlit as st
+        from src.ui.cards.detail import render_data_sample
+
+        st.session_state["user_groups"] = ["finance_group"]
+        st.session_state["auth_token"] = {"access_token": "tok"}
+        render_data_sample("main.fin.select_ok")
+
+    with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.fin.select_ok"}), \
+         patch("src.ui.cards.detail.httpx.post") as mock_post:
+        at = AppTest.from_function(app).run()
+
+    mock_post.assert_not_called()
+    assert len(at.dataframe) == 0
+    assert at.error[0].value == EN_LOCALE["detail"]["preview_error"]

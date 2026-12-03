@@ -42,6 +42,7 @@ def test_validate_business_name_inputs_length():
 def test_save_business_name_duckdb_exception():
     """Verify that if DuckDB CHECKPOINT raises an Exception during save_business_name, it is handled gracefully."""
     with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._get_old_business_name", return_value="Old Name"), \
          patch("src.audit._upsert_column_override"), \
          patch("src.audit._duckdb_available", return_value=True), \

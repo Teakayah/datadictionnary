@@ -49,6 +49,7 @@ def test_validate_business_name_inputs_length():
 def test_save_business_name_duckdb_exception():
     """Verify that if DuckDB CHECKPOINT raises an Exception during save_business_name, it is handled gracefully."""
     with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._get_old_business_name", return_value="Old Name"), \
          patch("src.audit._upsert_column_override"), \
          patch("src.audit._duckdb_available", return_value=True), \
@@ -387,3 +388,18 @@ def test_save_and_approve_business_name_bump_cache_epoch():
          patch("src.audit.st"):
         save_business_name("c.s.t", "col", "Biz Name", "Def")
     mock_bump.assert_called_once()
+
+
+def test_save_business_name_unauthorized_table_raises():
+    """Non-admin power users cannot save column business names for tables they cannot access."""
+    from src.audit import save_table_business_name
+
+    with patch("src.audit.is_power_user", return_value=True), \
+         patch("src.audit.is_admin", return_value=False), \
+         patch("src.audit.get_authorized_table_names", return_value={"cat.sch.allowed"}), \
+         patch("src.audit.st") as mock_st:
+        mock_st.session_state.get.return_value = ["finance_group"]
+        with pytest.raises(PermissionError, match="Not authorized to save business names"):
+            save_business_name("cat.sch.secret", "col1", "Alias", "Def")
+        with pytest.raises(PermissionError, match="Not authorized to propose friendly names"):
+            save_table_business_name("cat.sch.secret", "Alias", "AliasFR")

@@ -593,17 +593,22 @@ class TestCheckAuth:
         mock_qp.__contains__.return_value = True
         mock_qp.get.side_effect = lambda k, d=None: {"code": "auth_code", "state": "expected_state"}.get(k, d)
 
+        monkeypatch.setattr("src.auth.CLIENT_ID", "test-client-id")
+        monkeypatch.setattr("src.auth.TENANT_ID", "test-tenant-id")
         mock_msal_app = MagicMock()
         mock_get_msal.return_value = mock_msal_app
+        claims = {
+            "nonce": "expected_nonce",
+            "aud": "test-client-id",
+            "iss": "https://login.microsoftonline.com/test-tenant-id/v2.0",
+            "oid": "user_oid",
+            "name": "Test User",
+            "email": "test@test.com",
+        }
         mock_msal_app.acquire_token_by_authorization_code.return_value = {
             "access_token": "token123",
             "expires_in": 3600,
-            "id_token_claims": {
-                "nonce": "expected_nonce",
-                "oid": "user_oid",
-                "name": "Test User",
-                "email": "test@test.com"
-            }
+            "id_token_claims": claims,
         }
 
         mock_time.time.return_value = 1000
@@ -616,7 +621,7 @@ class TestCheckAuth:
             mock_msal_app.acquire_token_by_authorization_code.assert_called_once()
             mock_clear_cache.assert_called_once_with("user_oid")
 
-            assert session["auth_token"] == {"access_token": "token123", "expires_in": 3600, "id_token_claims": {"nonce": "expected_nonce", "oid": "user_oid", "name": "Test User", "email": "test@test.com"}}
+            assert session["auth_token"] == {"access_token": "token123", "expires_in": 3600, "id_token_claims": claims}
             assert session["token_expires_at"] == 4600
             assert session["authenticated"] is True
             assert session["user_groups"] == ["group1"]
@@ -877,11 +882,15 @@ class TestSessionMsalIsolationAndDeepLinks:
             raise RuntimeError("rerun")
 
         monkeypatch.setattr("src.auth.st.rerun", _rerun)
+        monkeypatch.setattr("src.auth.CLIENT_ID", "test-client-id")
+        monkeypatch.setattr("src.auth.TENANT_ID", "test-tenant-id")
         mock_msal_app.acquire_token_by_authorization_code.return_value = {
             "access_token": "tok",
             "expires_in": 3600,
             "id_token_claims": {
                 "nonce": session["oauth_nonce"],
+                "aud": "test-client-id",
+                "iss": "https://login.microsoftonline.com/test-tenant-id/v2.0",
                 "oid": "u-oid",
                 "tid": "u-tid",
                 "groups": ["g1"],
@@ -911,6 +920,26 @@ class TestSessionMsalIsolationAndDeepLinks:
             "n",
         ) is False
         assert _validate_id_token_claims(
+            {"nonce": "n", "iss": "https://login.microsoftonline.com/expected-tenant/v2.0"},
+            "n",
+        ) is False
+        assert _validate_id_token_claims(
+            {"nonce": "n", "aud": "expected-client"},
+            "n",
+        ) is False
+        assert _validate_id_token_claims(
             {"nonce": "n", "aud": "expected-client", "iss": "https://login.microsoftonline.com/expected-tenant/v2.0"},
             "n",
         ) is True
+
+    def test_render_signin_page_escapes_auth_url_quotes(self, monkeypatch):
+        from src.auth import render_signin_page
+
+        rendered: list[str] = []
+        monkeypatch.setattr("src.auth._get_catalog_stats", lambda: ("10", "2"))
+        monkeypatch.setattr("src.auth.st.markdown", lambda body, **_kw: rendered.append(body))
+
+        render_signin_page(auth_url='https://login.example.com/?x="><script>', mock=False)
+        anchor = next(b for b in rendered if "sign-in" in b or "login.example.com" in b)
+        assert '&quot;&gt;&lt;script&gt;' in anchor
+        assert '"><script>' not in anchor

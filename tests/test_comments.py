@@ -2,6 +2,7 @@ from __future__ import annotations
 """Tests for comment and reply functionality (fetching, saving, email notification)."""
 
 import pandas as pd
+import pytest
 import streamlit as st
 
 
@@ -154,18 +155,21 @@ def test_fetch_comment_author_email_prod(monkeypatch):
 
 def test_save_comment_demo_mode(monkeypatch):
     from src.comments import save_comment
+    from unittest.mock import patch
+
     monkeypatch.setenv("DEMO_DATA", "true")
     st.session_state["demo_comments"] = {}
     st.session_state["user_name"] = "Alice"
     st.session_state["user_email"] = "alice@test.com"
 
-    save_comment("table", "my.table", "Hello world", "steward@test.com")
-    assert "my.table" in st.session_state["demo_comments"]
-    assert len(st.session_state["demo_comments"]["my.table"]) == 1
-    assert st.session_state["demo_comments"]["my.table"][0]["comment_text"] == "Hello world"
+    with patch("src.comments.get_authorized_table_names", return_value={"my.table"}):
+        save_comment("table", "my.table", "Hello world", "steward@test.com")
+        assert "my.table" in st.session_state["demo_comments"]
+        assert len(st.session_state["demo_comments"]["my.table"]) == 1
+        assert st.session_state["demo_comments"]["my.table"][0]["comment_text"] == "Hello world"
 
-    parent_id = st.session_state["demo_comments"]["my.table"][0]["comment_id"]
-    save_comment("table", "my.table", "Reply text", "steward@test.com", parent_comment_id=parent_id)
+        parent_id = st.session_state["demo_comments"]["my.table"][0]["comment_id"]
+        save_comment("table", "my.table", "Reply text", "steward@test.com", parent_comment_id=parent_id)
     assert len(st.session_state["demo_comments"]["my.table"]) == 2
     assert st.session_state["demo_comments"]["my.table"][1]["parent_comment_id"] == parent_id
     assert st.session_state["demo_comments"]["my.table"][1]["comment_text"] == "Reply text"
@@ -178,7 +182,9 @@ def test_save_comment_prod_mode(monkeypatch):
     st.session_state["user_email"] = "bob@test.com"
     from unittest.mock import patch, MagicMock
 
-    with patch("src.comments._get_write_connection") as mock_conn_func, \
+    with patch("src.comments.get_authorized_table_names", return_value={"my.table"}), \
+         patch("src.audit.get_table_steward", return_value="real-steward@test.com"), \
+         patch("src.comments._get_write_connection") as mock_conn_func, \
          patch("src.comments._duckdb_available", return_value=True), \
          patch("src.comments.enqueue_sync") as mock_enqueue, \
          patch("src.audit.log_audit_event") as mock_audit, \
@@ -189,12 +195,14 @@ def test_save_comment_prod_mode(monkeypatch):
         mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
         mock_conn_func.return_value = mock_conn
 
-        save_comment("table", "my.table", "Prod text", "steward@test.com")
+        save_comment("table", "my.table", "Prod text", "spoofed@evil.com")
 
         assert mock_cursor.execute_write.call_count >= 1
         mock_enqueue.assert_called_once()
         mock_audit.assert_called_once()
-        mock_send_email.assert_called_once()
+        mock_send_email.assert_called_once_with(
+            "real-steward@test.com", "Bob", "my.table", "Prod text",
+        )
     st.session_state.clear()
 
 def test_save_comment_prod_mode_error(monkeypatch, caplog):
@@ -204,7 +212,9 @@ def test_save_comment_prod_mode_error(monkeypatch, caplog):
     st.session_state["user_email"] = "bob@test.com"
     from unittest.mock import patch
 
-    with patch("src.comments._get_write_connection") as mock_conn_func, \
+    with patch("src.comments.get_authorized_table_names", return_value={"my.table"}), \
+         patch("src.audit.get_table_steward", return_value="steward@test.com"), \
+         patch("src.comments._get_write_connection") as mock_conn_func, \
          patch("src.comments.enqueue_sync") as mock_enqueue, \
          patch("src.audit.log_audit_event") as mock_audit, \
          patch("src.comments.send_comment_email") as mock_send_email:
@@ -226,7 +236,9 @@ def test_save_comment_prod_mode_not_duckdb(monkeypatch):
     st.session_state["user_email"] = "bob@test.com"
     from unittest.mock import patch, MagicMock
 
-    with patch("src.comments._get_write_connection") as mock_conn_func, \
+    with patch("src.comments.get_authorized_table_names", return_value={"my.table"}), \
+         patch("src.audit.get_table_steward", return_value="steward@test.com"), \
+         patch("src.comments._get_write_connection") as mock_conn_func, \
          patch("src.comments._duckdb_available", return_value=False), \
          patch("src.comments.enqueue_sync") as mock_enqueue, \
          patch("src.audit.log_audit_event") as mock_audit, \
@@ -294,3 +306,38 @@ def test_send_reply_email_no_recipients(monkeypatch, caplog):
 
         send_reply_email("", "Replier", "Object", "Reply Text", "")
         mock_server.sendmail.assert_not_called()
+
+
+def test_save_comment_unauthorized_table_raises(monkeypatch):
+    from unittest.mock import patch
+    from src.comments import save_comment
+
+    monkeypatch.setenv("DEMO_DATA", "true")
+    st.session_state["user_groups"] = ["finance_group"]
+    try:
+        with patch("src.comments.get_authorized_table_names", return_value={"cat.fin.allowed"}):
+            with pytest.raises(PermissionError, match="Not authorized to comment on 'cat.hr.secret'"):
+                save_comment("table", "cat.hr.secret", "Should fail", "steward@test.com")
+    finally:
+        st.session_state.clear()
+
+
+def test_send_email_notification_drops_invalid_recipients(monkeypatch):
+    from unittest.mock import MagicMock, patch
+    from src.comments import _send_email_notification
+
+    monkeypatch.setenv("DEMO_DATA", "false")
+    monkeypatch.setenv("SMTP_HOST", "smtp.test.com")
+    with patch("smtplib.SMTP") as mock_smtp:
+        mock_server = MagicMock()
+        mock_smtp.return_value.__enter__.return_value = mock_server
+
+        _send_email_notification(
+            ["valid@test.com", "bad\nBcc:evil@test.com", "not-an-email"],
+            "Subject",
+            "Body",
+            "demo log",
+        )
+        mock_server.sendmail.assert_called_once()
+        sent_to = mock_server.sendmail.call_args[0][1]
+        assert sent_to == ["valid@test.com"]

@@ -89,7 +89,7 @@ def _render_stewardship(term_row) -> None:
     </div>
     ''', unsafe_allow_html=True)
 
-def _render_concept_map(selected_term: str, term_row) -> None:
+def _render_concept_map(selected_term: str, term_row, authorized_fns: set[str] | None = None) -> None:
     """Renders the interactive concept map for a term and its linked tables."""
     st.markdown(f'''
     <div class="dd-section-header" style="margin-top:32px;">
@@ -100,6 +100,8 @@ def _render_concept_map(selected_term: str, term_row) -> None:
     graph_nodes = [{"id": "TERM", "label": selected_term, "current": True, "relationship": "Current"}]
     graph_links = []
     for table_fn in term_row["related_tables"]:
+        if authorized_fns is not None and table_fn not in authorized_fns:
+            continue
         t_label = table_fn.split(".")[-1]
         graph_nodes.append({"id": table_fn, "label": t_label, "current": False, "relationship": "Table"})
         graph_links.append({"from": "TERM", "to": table_fn})
@@ -110,16 +112,17 @@ def _render_concept_map(selected_term: str, term_row) -> None:
     profile = get_active_brand_profile()
     mode = get_theme_mode(profile)
     tokens = profile.get("dark_tokens" if mode == "dark" else "light_tokens", {})
-    paper_deep = tokens.get("paper_deep", "#F2EDE1")
-    paper = tokens.get("paper", "#FAF7F0")
-    ink = tokens.get("ink", "#14110C")
-    ink_20 = tokens.get("ink_20", "#C9C2B4")
-    accent = tokens.get("accent", "#B8362A")
-    accent_ink = tokens.get("accent_ink", "#8C271E")
+    paper_deep_css = _html.escape(str(tokens.get("paper_deep", "#F2EDE1")), quote=True)
+    ink_20_css = _html.escape(str(tokens.get("ink_20", "#C9C2B4")), quote=True)
+    paper_js = json.dumps(str(tokens.get("paper", "#FAF7F0"))).replace("</", "<\\/")
+    ink_js = json.dumps(str(tokens.get("ink", "#14110C"))).replace("</", "<\\/")
+    ink_20_js = json.dumps(str(tokens.get("ink_20", "#C9C2B4"))).replace("</", "<\\/")
+    accent_js = json.dumps(str(tokens.get("accent", "#B8362A"))).replace("</", "<\\/")
+    accent_ink_js = json.dumps(str(tokens.get("accent_ink", "#8C271E"))).replace("</", "<\\/")
 
     graph_html = (
-        f'<div id="mynetwork_glossary" style="width: 100%; height: 300px; background: {paper_deep}; '
-        f'border-radius: 4px; border: 1px solid {ink_20}; overflow: hidden; margin-top: 16px;"></div>'
+        f'<div id="mynetwork_glossary" style="width: 100%; height: 300px; background: {paper_deep_css}; '
+        f'border-radius: 4px; border: 1px solid {ink_20_css}; overflow: hidden; margin-top: 16px;"></div>'
         f'<script type="text/javascript">{vis_js}</script>'
         f'<script type="text/javascript">'
         f'var nodes = new vis.DataSet({nodes_js}); '
@@ -128,15 +131,15 @@ def _render_concept_map(selected_term: str, term_row) -> None:
         f'var data = {{ nodes: nodes, edges: edges }}; '
         f'var options = {{ '
         f'  nodes: {{ shape: "box", margin: 10, font: {{ size: 14, face: "sans-serif" }}, borderWidth: 1, shadow: true, widthConstraint: {{ maximum: 160 }} }}, '
-        f'  edges: {{ arrows: "to", color: "{ink_20}", smooth: {{ type: "cubicBezier", forceDirection: "horizontal" }} }}, '
+        f'  edges: {{ arrows: "to", color: {ink_20_js}, smooth: {{ type: "cubicBezier", forceDirection: "horizontal" }} }}, '
         f'  physics: {{ solver: "repulsion", repulsion: {{ nodeDistance: 160, centralGravity: 0.2, springLength: 120, springConstant: 0.05, damping: 0.09 }}, stabilization: {{ iterations: 50 }} }}, '
         f'  interaction: {{ hover: false, dragNodes: true, dragView: true, zoomView: true }} '
         f'}}; '
         f'var updatedNodes = []; '
         f'nodes.forEach(function(node) {{ '
-        f'var bg = node.current ? "{accent}" : "{paper}"; '
-        f'var border = node.current ? "{accent_ink}" : "{ink_20}"; '
-        f'var text = node.current ? "{paper}" : "{ink}"; '
+        f'var bg = node.current ? {accent_js} : {paper_js}; '
+        f'var border = node.current ? {accent_ink_js} : {ink_20_js}; '
+        f'var text = node.current ? {paper_js} : {ink_js}; '
         f'updatedNodes.push({{ id: node.id, color: {{ background: bg, border: border, highlight: {{ background: bg, border: border }} }}, font: {{ color: text }} }}); '
         f'}}); '
         f'nodes.update(updatedNodes); '
@@ -189,4 +192,4 @@ def render_glossary(query_groups) -> None:
 
             with col_side:
                 _render_stewardship(term_row)
-                _render_concept_map(selected_term, term_row)
+                _render_concept_map(selected_term, term_row, _authorized_fns)

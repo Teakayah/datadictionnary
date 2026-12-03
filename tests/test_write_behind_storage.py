@@ -163,17 +163,18 @@ def test_cross_replica_audit_overrides_and_comments(wb_env, monkeypatch):
         raising=False,
     )
 
-    with patch("src.audit.get_authorized_table_names", return_value={"cat.sch.orders"}):
+    with patch("src.audit.get_authorized_table_names", return_value={"cat.sch.orders"}), \
+         patch("src.comments.get_authorized_table_names", return_value={"cat.sch.orders"}):
         audit_mod.save_table_metadata(
             "cat.sch.orders",
             description="Orders description v2",
             steward_email="steward@example.com",
         )
-    audit_mod.save_business_name("cat.sch.orders", "order_id", "Order ID", "Primary key")
-    audit_mod.save_table_business_name(
-        "cat.sch.orders", "Orders", "Commandes", "All orders", "Toutes les commandes"
-    )
-    comments_mod.save_comment("table", "cat.sch.orders", "Looks good!", "steward@example.com")
+        audit_mod.save_business_name("cat.sch.orders", "order_id", "Order ID", "Primary key")
+        audit_mod.save_table_business_name(
+            "cat.sch.orders", "Orders", "Commandes", "All orders", "Toutes les commandes"
+        )
+        comments_mod.save_comment("table", "cat.sch.orders", "Looks good!", "steward@example.com")
 
     # Switch active replica to replica2 (different ReadOnlyDuckDBManager instance)
     set_write_behind_runtime(wb_env["replica2"])
@@ -573,6 +574,13 @@ def test_platform_auth_and_browser_auth_router_and_hmac_claims(monkeypatch):
         r_cb = client.get("/api/v1/auth/callback?code=c&state=s", follow_redirects=False)
         assert r_cb.status_code == 303
         fake_ba.callback.assert_called_once()
+
+        client.cookies.set("dd-session", "sess-123")
+        r_logout = client.post("/api/v1/auth/logout")
+        assert r_logout.status_code == 200
+        assert r_logout.json() == {"status": "signed_out"}
+        fake_ba.manager.delete_session.assert_called_once_with("sess-123")
+        assert "dd-session=" in (r_logout.headers.get("set-cookie") or "")
 
 
 def test_first_worker_snapshot_preserves_columns_used_by_catalog_joins(wb_env, tmp_path):

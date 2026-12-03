@@ -71,9 +71,25 @@ def test_schema_forbids_env_from_and_root_containers():
 def test_helm_redis_template_configures_requirepass_aof_and_tls():
     tpl = (CHART_DIR / "templates" / "redis.yaml").read_text(encoding="utf-8")
     assert "--appendonly" in tpl
-    assert "--requirepass" in tpl
+    assert "/tmp/redis-auth.conf" in tpl
+    assert "requirepass" in tpl
+    assert "--requirepass" not in tpl
+    assert "$(REDIS_PASSWORD)" not in tpl
     assert "REDIS_PASSWORD" in tpl
+    assert "--tls-auth-clients" in tpl
     assert "--tls-port" in tpl
     assert "--tls-cert-file" in tpl
     assert "--tls-key-file" in tpl
     assert "--tls-ca-cert-file" in tpl
+
+
+def test_helm_networkpolicy_covers_redis_and_sync_job():
+    np_tpl = (CHART_DIR / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
+    assert "app.kubernetes.io/component: redis" in np_tpl
+    assert "app.kubernetes.io/component: sync-job" in np_tpl
+
+
+def test_values_prod_restricts_ingress_private_cidrs():
+    prod_vals = yaml.safe_load((CHART_DIR / "values-prod.yaml").read_text(encoding="utf-8"))
+    cidrs = prod_vals.get("ingress", {}).get("privateCidrs") or []
+    assert len(cidrs) >= 1

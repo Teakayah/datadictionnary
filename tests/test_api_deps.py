@@ -30,10 +30,10 @@ async def test_get_current_user_runtime_error():
 async def test_get_current_user_value_error():
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="invalid_token")
 
-    with patch("src.api.deps.validate_token", AsyncMock(side_effect=ValueError("Invalid token"))):
+    with patch("src.api.deps.validate_token", AsyncMock(side_effect=ValueError("Sensitive internal JWT detail"))):
         with pytest.raises(HTTPException) as exc_info:
             await get_current_user(creds)
 
         assert exc_info.value.status_code == status.HTTP_401_UNAUTHORIZED
-        assert exc_info.value.detail == "Invalid token"
+        assert exc_info.value.detail == "Invalid or expired token"
         assert exc_info.value.headers == {"WWW-Authenticate": "Bearer"}

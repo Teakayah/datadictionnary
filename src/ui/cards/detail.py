@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 import pandas as pd
@@ -318,9 +318,15 @@ def _fetch_live_preview_from_table_api(
     parts = [p.strip() for p in table_full_name.split(".")]
     if len(parts) != 3 or any(not p for p in parts):
         return None, "detail.preview_error"
+    parsed = urlparse(table_data_api_url.strip())
+    env = os.getenv("ENVIRONMENT", "production").strip().lower() or "production"
+    allowed_schemes = ("http", "https") if env == "development" else ("https",)
+    if parsed.scheme.lower() not in allowed_schemes or not parsed.netloc:
+        logging.warning("Refusing invalid TABLE_DATA_API_URL for live preview (scheme=%r).", parsed.scheme)
+        return None, "detail.preview_error"
     cat, sch, tbl = parts
     endpoint = (
-        f"{table_data_api_url.rstrip('/')}/api/v1/tables/"
+        f"{table_data_api_url.strip().rstrip('/')}/api/v1/tables/"
         f"{quote(cat, safe='')}/{quote(sch, safe='')}/{quote(tbl, safe='')}/query"
     )
     resp = httpx.post(
@@ -331,6 +337,7 @@ def _fetch_live_preview_from_table_api(
             "Accept": "application/json",
         },
         timeout=10,
+        trust_env=False,
     )
     if resp.status_code in (401, 403):
         return None, "detail.unauthorized"

@@ -249,10 +249,10 @@ def test_mcp_auth_no_token(client):
     assert resp.json() == {"detail": "Authentication required"}
 
 def test_mcp_auth_value_error(client):
-    with patch("src.api.main.validate_token", AsyncMock(side_effect=ValueError("Invalid token"))):
+    with patch("src.api.main.validate_token", AsyncMock(side_effect=ValueError("Sensitive token error"))):
         resp = client.post("/mcp", headers={"Authorization": "Bearer bad-token"})
     assert resp.status_code == 401
-    assert resp.json() == {"detail": "Invalid token"}
+    assert resp.json() == {"detail": "Invalid or expired token"}
 
 def test_mcp_auth_runtime_error(client):
     with patch("src.api.main.validate_token", AsyncMock(side_effect=RuntimeError("Misconfig"))):

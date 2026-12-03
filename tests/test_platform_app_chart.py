@@ -132,8 +132,12 @@ def test_values_and_schema_enforce_platform_invariants_without_postgresql():
     assert '"component" "api"' in np_tpl
     assert '"component" "sync-worker"' in np_tpl
     assert '"denyIngress" true' in np_tpl
+    assert "app.kubernetes.io/component: redis" in np_tpl
+    assert "app.kubernetes.io/component: sync-job" in np_tpl
     api_ing = (CHART_DIR / "templates" / "api-ingress.yaml").read_text(encoding="utf-8")
     assert "whitelist-source-range" in api_ing
+    prod_vals = yaml.safe_load((CHART_DIR / "values-prod.yaml").read_text(encoding="utf-8"))
+    assert prod_vals["ingress"]["privateCidrs"]
 
 
 def test_optional_helm_lint_when_helm_installed(tmp_path):

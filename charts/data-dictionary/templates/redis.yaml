@@ -71,16 +71,22 @@ spec:
         - name: redis
           image: "{{ default "redis" .Values.redis.image.repository }}:{{ default "7.4.12-alpine" .Values.redis.image.tag }}"
           imagePullPolicy: {{ default "IfNotPresent" .Values.redis.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              escaped_pw=$(printf '%s' "$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+              printf 'requirepass "%s"\n' "$escaped_pw" > /tmp/redis-auth.conf
+              exec redis-server /tmp/redis-auth.conf "$@"
+            - redis-entrypoint
           args:
-            - redis-server
             - --appendonly
             - "yes"
             - --maxmemory
             - {{ default "256mb" .Values.redis.maxmemory | quote }}
             - --maxmemory-policy
             - noeviction
-            - --requirepass
-            - $(REDIS_PASSWORD)
             {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
             - --port
             - "0"

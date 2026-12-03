@@ -181,6 +181,23 @@ def _invalidate_api_cache() -> None:
         log.debug("Failed to bump cache epoch: %s", exc)
 
 
+def _require_table_authorization(table_full_name: str, action: str) -> None:
+    """Ensure non-admin callers are authorized to view/edit ``table_full_name``."""
+    if is_admin():
+        return
+    raw_groups = st.session_state.get("user_groups", ())
+    if isinstance(raw_groups, (list, tuple, set, frozenset)):
+        groups = tuple(raw_groups)
+    elif isinstance(raw_groups, str) and raw_groups:
+        groups = (raw_groups,)
+    else:
+        groups = ()
+    if table_full_name not in get_authorized_table_names(groups):
+        raise PermissionError(
+            f"Not authorized to {action} for table '{table_full_name}'."
+        )
+
+
 def save_table_metadata(
     table_full_name: str,
     description: Optional[str] = None,
@@ -204,18 +221,7 @@ def save_table_metadata(
     if not is_power_user():
         raise PermissionError("Only power users can update table metadata.")
 
-    if not is_admin():
-        raw_groups = st.session_state.get("user_groups", ())
-        if isinstance(raw_groups, (list, tuple, set, frozenset)):
-            groups = tuple(raw_groups)
-        elif isinstance(raw_groups, str) and raw_groups:
-            groups = (raw_groups,)
-        else:
-            groups = ()
-        if table_full_name not in get_authorized_table_names(groups):
-            raise PermissionError(
-                f"Not authorized to update metadata for table '{table_full_name}'."
-            )
+    _require_table_authorization(table_full_name, "update metadata")
 
     user_name = st.session_state.get("user_name", "unknown")
 
@@ -554,6 +560,7 @@ def save_business_name(
     that requires admin approval before syncing to Databricks.
     """
     _validate_business_name_inputs(business_name, definition)
+    _require_table_authorization(table_full_name, "save business names")
     user_name = st.session_state.get("user_name", "unknown")
     old_value = _get_old_business_name(table_full_name, column_name)
 
@@ -881,6 +888,7 @@ def save_table_business_name(
     _validate_table_business_name_inputs(
         business_name_en, business_name_fr, definition_en, definition_fr,
     )
+    _require_table_authorization(table_full_name, "propose friendly names")
     user_name = st.session_state.get("user_name", "unknown")
     old = get_table_business_name_override(table_full_name)
     old_value = "|".join((

@@ -543,13 +543,16 @@ class TestRealAuth:
         monkeypatch.setenv("ENABLE_MOCK_AUTH", "false")
         monkeypatch.setenv("CLIENT_ID", "test_client")
         monkeypatch.setenv("TENANT_ID", "test_tenant")
-
+        monkeypatch.setattr("src.auth.CLIENT_ID", "test_client")
+        monkeypatch.setattr("src.auth.TENANT_ID", "test_tenant")
 
         msal_mock = sys.modules["msal"]
         msal_app_instance = msal_mock.ConfidentialClientApplication.return_value
         msal_app_instance.acquire_token_by_authorization_code.return_value = {
             "access_token": "secret_token",
             "id_token_claims": {
+                "aud": "test_client",
+                "iss": "https://login.microsoftonline.com/test_tenant/v2.0",
                 "groups": ["group1"],
                 "name": "Real User",
                 "nonce": "test_nonce"

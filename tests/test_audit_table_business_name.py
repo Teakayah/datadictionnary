@@ -340,6 +340,7 @@ def test_save_table_business_name_power_user():
     """Verify power user saves table business name as pending."""
     with patch("src.audit.is_power_user", return_value=True), \
          patch("src.audit.is_admin", return_value=False), \
+         patch("src.audit.get_authorized_table_names", return_value={"catalog.schema.table"}), \
          patch("src.audit._upsert_table_business_name_override") as mock_upsert, \
          patch("src.audit.log_audit_event") as mock_log, \
          patch("src.audit.st") as mock_st, \

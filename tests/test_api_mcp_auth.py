@@ -18,7 +18,7 @@ def test_mcp_auth_middleware_invalid_token(client):
     with patch("src.api.main.validate_token", AsyncMock(side_effect=ValueError("Invalid token signature"))):
         response = client.post("/mcp", headers={"Authorization": "Bearer invalid_token"})
         assert response.status_code == 401
-        assert response.json()["detail"] == "Invalid token signature"
+        assert response.json()["detail"] == "Invalid or expired token"
 
 def test_mcp_auth_middleware_server_error(client):
     with patch("src.api.main.validate_token", AsyncMock(side_effect=RuntimeError("Misconfigured"))):

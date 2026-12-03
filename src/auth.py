@@ -32,6 +32,7 @@ Three failure modes are guarded against:
 from __future__ import annotations
 from typing import Optional
 import hmac
+import html
 import logging
 import functools
 import json
@@ -443,7 +444,7 @@ def render_signin_page(auth_url: Optional[str] = None, mock: bool = False):
             )
         else:
             st.markdown(f"""
-            <a href="{auth_url}" style="
+            <a href="{html.escape(auth_url or '', quote=True)}" style="
               display:flex;align-items:center;justify-content:center;gap:10px;
               width:100%;padding:14px 18px;font-size:15px;
               background:var(--ink);color:var(--paper);
@@ -464,21 +465,21 @@ def _validate_id_token_claims(claims: dict, expected_nonce: Optional[str]) -> bo
         logging.error("OAuth nonce mismatch.")
         return False
 
-    if "aud" in claims and CLIENT_ID:
-        aud = claims["aud"]
+    if CLIENT_ID:
+        aud = claims.get("aud")
         valid_aud = (CLIENT_ID in aud) if isinstance(aud, (list, tuple)) else (aud == CLIENT_ID)
         if not valid_aud:
-            logging.error("OAuth audience mismatch.")
+            logging.error("OAuth audience missing or mismatch.")
             return False
 
-    if "iss" in claims and TENANT_ID:
-        iss = str(claims["iss"])
+    if TENANT_ID:
+        iss = str(claims.get("iss") or "")
         allowed_issuers = (
             f"https://login.microsoftonline.com/{TENANT_ID}/v2.0",
             f"https://sts.windows.net/{TENANT_ID}/",
         )
         if iss not in allowed_issuers:
-            logging.error("OAuth issuer mismatch.")
+            logging.error("OAuth issuer missing or mismatch.")
             return False
 
     return True

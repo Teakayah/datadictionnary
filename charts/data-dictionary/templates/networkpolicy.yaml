@@ -14,4 +14,71 @@
 ---
 {{ include "platform-app.networkpolicy" $workerCtx }}
 {{- end }}
+{{- if .Values.redis.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "data-dictionary.redisFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "platform-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "platform-app.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "platform-app.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ default 6379 .Values.redis.port }}
+  egress: []
+{{- end }}
+{{- if .Values.cronJob.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform-app.fullname" . }}-sync-job
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "platform-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sync-job
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "platform-app.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: sync-job
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443
+    {{- if .Values.redis.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "platform-app.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: redis
+      ports:
+        - protocol: TCP
+          port: {{ default 6379 .Values.redis.port }}
+    {{- end }}
+{{- end }}
 {{- end }}

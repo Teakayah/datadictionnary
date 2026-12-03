@@ -59,6 +59,11 @@ ingress:
   enabled: true
   host: datadictionary.internal
   exposeApi: true
+  # Narrow to corporate VPN / VNet / APIM egress CIDRs before production cutover.
+  privateCidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
   stickySession:
     enabled: true
     cookieName: DD_AFFINITY

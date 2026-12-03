@@ -68,3 +68,23 @@ def test_glossary_bookmarks(mock_del, mock_upsert, mock_auth):
         star_btns[0].click().run()
 
         mock_del.assert_called_once_with("catalog.schema.visible", "bookmark")
+
+
+def test_glossary_concept_map_excludes_unauthorized_tables():
+    from src.pages import glossary
+
+    term_row = {
+        "term": "Revenue",
+        "related_tables": ["catalog.schema.visible", "catalog.schema.hidden"],
+    }
+    with patch("src.pages.glossary.components.html") as mock_html:
+        glossary._render_concept_map(
+            "Revenue",
+            term_row,
+            authorized_fns={"catalog.schema.visible"},
+        )
+
+    assert mock_html.call_count == 1
+    rendered_html = mock_html.call_args[0][0]
+    assert "catalog.schema.visible" in rendered_html
+    assert "catalog.schema.hidden" not in rendered_html

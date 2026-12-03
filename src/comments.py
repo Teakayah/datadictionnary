@@ -1,14 +1,18 @@
 """Comments and discussions functionality."""
 from __future__ import annotations
-import os
 import logging
+import os
+import re
 import uuid
 import streamlit as st
 
+from src.auth import is_admin
 from src.config import CATALOG_CACHE, SCHEMA_CACHE, is_demo_mode
 from src.db.duckdb_adapter import _duckdb_available
-from src.db.queries import _get_write_connection, get_db_connection
+from src.db.queries import _get_write_connection, get_authorized_table_names, get_db_connection
 from src.sync.push import enqueue_sync
+
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\Z")
 
 def get_table_comments(object_name: str) -> list:
     """Fetch all comments for an object, returned as a tree (parent comments
@@ -91,7 +95,11 @@ def _send_email_notification(
     import smtplib
     from email.mime.text import MIMEText
 
-    valid_recipients = [r for r in recipients if r]
+    valid_recipients = [
+        r.strip()
+        for r in recipients
+        if isinstance(r, str) and _EMAIL_RE.match(r.strip())
+    ]
     if not valid_recipients:
         return
 
@@ -104,7 +112,7 @@ def _send_email_notification(
         logging.warning("Comment saved but email not sent: SMTP_HOST not configured.")
         return
 
-    safe_recipients = [r.replace("\r", "").replace("\n", "") for r in valid_recipients]
+    safe_recipients = valid_recipients
     msg = MIMEText(body, "plain")
     msg["Subject"] = subject
     msg["From"] = os.getenv("SMTP_FROM", os.getenv("SMTP_USER", ""))
@@ -236,19 +244,38 @@ def save_comment(
         object_type (str): The type of the object (e.g., 'table', 'column').
         object_name (str): The full name of the object being commented on.
         comment_text (str): The text of the comment.
-        steward_email (str): The email address of the steward.
+        steward_email (str): Fallback steward email in demo mode.
         parent_comment_id (str, optional): The ID of the parent comment, if this is a reply. Defaults to None.
 
-    Returns:
-        None
+    Raises:
+        PermissionError: If the non-admin caller is not authorized to access ``object_name``.
     """
+    if not is_admin():
+        raw_groups = st.session_state.get("user_groups", ())
+        if isinstance(raw_groups, (list, tuple, set, frozenset)):
+            groups = tuple(raw_groups)
+        elif isinstance(raw_groups, str) and raw_groups:
+            groups = (raw_groups,)
+        else:
+            groups = ()
+        if object_name not in get_authorized_table_names(groups):
+            raise PermissionError(f"Not authorized to comment on '{object_name}'.")
+
     comment_id   = str(uuid.uuid4())
     author_name  = st.session_state.get("user_name", "unknown")
     author_email = (st.session_state.get("user_email", "") or "").lower().strip()
 
     _event_type = "comment_reply" if parent_comment_id else "comment_added"
 
-    from src.audit import log_audit_event
+    from src.audit import get_table_steward, log_audit_event
+
+    raw_fallback = (steward_email or "").strip() if isinstance(steward_email, str) else ""
+    fallback_steward = raw_fallback if _EMAIL_RE.match(raw_fallback) else ""
+    if is_demo_mode():
+        resolved_steward = fallback_steward
+    else:
+        server_steward = (get_table_steward(object_name) or "").strip()
+        resolved_steward = server_steward if _EMAIL_RE.match(server_steward) else fallback_steward
 
     if is_demo_mode():
         demo = st.session_state.setdefault("demo_comments", {})
@@ -262,9 +289,9 @@ def save_comment(
         })
         if parent_comment_id:
             verified_parent_email = _fetch_comment_author_email(parent_comment_id)
-            send_reply_email(verified_parent_email, author_name, object_name, comment_text, steward_email)
+            send_reply_email(verified_parent_email, author_name, object_name, comment_text, resolved_steward)
         else:
-            send_comment_email(steward_email, author_name, object_name, comment_text)
+            send_comment_email(resolved_steward, author_name, object_name, comment_text)
         log_audit_event(_event_type, object_type, object_name, "", comment_text)
         return
 
@@ -286,7 +313,7 @@ def save_comment(
                         "author_name": author_name,
                         "author_email": author_email,
                         "created_at": utc_now_iso(),
-                        "steward_email": steward_email,
+                        "steward_email": resolved_steward,
                         "parent_comment_id": parent_comment_id,
                     },
                     actor=author_email,
@@ -297,9 +324,9 @@ def save_comment(
 
         if parent_comment_id:
             verified_parent_email = _fetch_comment_author_email(parent_comment_id)
-            send_reply_email(verified_parent_email, author_name, object_name, comment_text, steward_email)
+            send_reply_email(verified_parent_email, author_name, object_name, comment_text, resolved_steward)
         else:
-            send_comment_email(steward_email, author_name, object_name, comment_text)
+            send_comment_email(resolved_steward, author_name, object_name, comment_text)
         log_audit_event(_event_type, object_type, object_name, "", comment_text)
         return
 
@@ -320,7 +347,7 @@ def save_comment(
                         "comment_text":      comment_text,
                         "author_name":       author_name,
                         "author_email":      author_email,
-                        "steward_email":     steward_email,
+                        "steward_email":     resolved_steward,
                         "parent_comment_id": parent_comment_id,
                     },
                 )
@@ -339,7 +366,7 @@ def save_comment(
                         "comment_text":      comment_text,
                         "author_name":       author_name,
                         "author_email":      author_email,
-                        "steward_email":     steward_email,
+                        "steward_email":     resolved_steward,
                         "parent_comment_id": parent_comment_id,
                     },
                 )
@@ -354,13 +381,13 @@ def save_comment(
         "comment_text":      comment_text,
         "author_name":       author_name,
         "author_email":      author_email,
-        "steward_email":     steward_email,
+        "steward_email":     resolved_steward,
         "parent_comment_id": parent_comment_id,
     }, author_email)
 
     if parent_comment_id:
         verified_parent_email = _fetch_comment_author_email(parent_comment_id)
-        send_reply_email(verified_parent_email, author_name, object_name, comment_text, steward_email)
+        send_reply_email(verified_parent_email, author_name, object_name, comment_text, resolved_steward)
     else:
-        send_comment_email(steward_email, author_name, object_name, comment_text)
+        send_comment_email(resolved_steward, author_name, object_name, comment_text)
     log_audit_event(_event_type, object_type, object_name, "", comment_text)

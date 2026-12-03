@@ -1,9 +1,12 @@
 from __future__ import annotations
+import logging
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from src.api.auth import AuthenticatedUser, validate_token
 
+logger = logging.getLogger(__name__)
 _bearer = HTTPBearer()
 
 
@@ -36,8 +39,9 @@ async def get_current_user(
             detail="Authentication service misconfigured",
         ) from exc
     except ValueError as exc:
+        logger.warning("API token rejected: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
+            detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
