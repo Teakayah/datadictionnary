@@ -36,19 +36,13 @@ def test_render_table_metadata_editor_unit():
         mock_save.assert_called_with("cat.sch.tbl", description="new desc", steward_email="new@example.com")
 
 def test_render_data_sample_unauthorized_unit():
-    def noop_dialog(*args, **kwargs):
-        return lambda f: f
-
-    with patch("streamlit.dialog", new=noop_dialog):
-        import sys
-        if "src.ui.cards.detail" in sys.modules:
-            del sys.modules["src.ui.cards.detail"]
-        from src.ui.cards.detail import render_data_sample
+    from src.ui.cards.detail import render_data_sample
 
     with patch("src.ui.cards.detail.get_select_authorized_table_names") as mock_get_auth, \
          patch("src.ui.cards.detail.st") as mock_st:
         mock_get_auth.return_value = set()
         mock_st.session_state = {"user_groups": ["group1"]}
+        mock_st.dialog.return_value = lambda dialog: dialog
         render_data_sample("unauthorized.table")
         mock_st.error.assert_called()
 
@@ -245,25 +239,26 @@ class TestRenderDataSample:
     @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
     def test_render_data_sample_demo_mode(self, mock_demo, mock_auth):
-        mock_auth.return_value = {"cat.sch.tbl"}
+        table = "main.analytics.transactions"
+        mock_auth.return_value = {table}
         mock_demo.return_value = True
 
-        at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
+        at = AppTest.from_function(data_sample_app, args=(table,)).run()
 
         assert len(at.dataframe) == 1
         df = at.dataframe[0].value
-        assert "status" in df.columns
-        assert list(df["status"]) == ["NEW", "SHIPPED", "CLOSED"]
+        assert list(df.columns) == ["transaction_id", "order_id", "customer_id", "amount", "type"]
 
     @patch("src.ui.cards.detail.get_select_authorized_table_names")
     @patch("src.ui.cards.detail.is_demo_mode")
     def test_render_data_sample_bounded_height(self, mock_demo, mock_auth):
         import streamlit as st
-        mock_auth.return_value = {"cat.sch.tbl"}
+        table = "main.analytics.transactions"
+        mock_auth.return_value = {table}
         mock_demo.return_value = True
 
         with patch.object(st, "dataframe", wraps=st.dataframe) as mock_df:
-            at = AppTest.from_function(data_sample_app, args=("cat.sch.tbl",)).run()
+            at = AppTest.from_function(data_sample_app, args=(table,)).run()
 
         assert not at.exception
         mock_df.assert_called_once()

@@ -9,6 +9,24 @@ import httpx
 from src.demo.personas import DEMO_PERSONAS
 
 SESSION_COOKIE = "dd_portal_session"
+_SESSION_PATTERN = re.compile(r"demo-session-[A-Za-z0-9_-]{43}")
+_VALID_THEME_MODES = frozenset({"system", "light", "dark"})
+_SESSION_THEMES: dict[str, str] = {}
+
+
+def _remember_session_theme(session: str, data: dict) -> None:
+    theme_mode = data.get("theme_mode")
+    if isinstance(session, str) and session and isinstance(theme_mode, str) and theme_mode in _VALID_THEME_MODES:
+        if len(_SESSION_THEMES) >= 256:
+            _SESSION_THEMES.clear()
+        _SESSION_THEMES[session] = theme_mode
+
+
+def pop_demo_session_theme(session: str) -> str | None:
+    """Return and clear any theme preference reported by Portal for ``session``."""
+    if not isinstance(session, str) or not session:
+        return None
+    return _SESSION_THEMES.pop(session, None)
 
 
 def _exchange(portal_url: str, path: str, payload: dict[str, str]) -> dict | None:
@@ -50,17 +68,33 @@ def redeem_demo_handoff(code: str, portal_url: str) -> tuple[str, str, str] | No
         or not isinstance(table, str) or not isinstance(session, str)
     ):
         return None
+    _remember_session_theme(session, data)
     return persona, table, session
 
 
 def resolve_demo_session(session: str, portal_url: str) -> str | None:
-    if not isinstance(session, str) or not re.fullmatch(r"demo-session-[A-Za-z0-9_-]{43}", session):
+    if not isinstance(session, str) or not _SESSION_PATTERN.fullmatch(session):
         return None
     data = _exchange(portal_url, "demo-session", {"session": session}) or {}
     persona = data.get("persona")
-    return persona if isinstance(persona, str) and persona in DEMO_PERSONAS else None
+    if isinstance(persona, str) and persona in DEMO_PERSONAS:
+        _remember_session_theme(session, data)
+        return persona
+    return None
+
+
+def sync_demo_theme_mode(session: str, theme_mode: str, portal_url: str) -> bool:
+    """Persist Dictionary's theme selection onto Portal's active demo session user."""
+    if not isinstance(session, str) or not _SESSION_PATTERN.fullmatch(session):
+        return False
+    norm = str(theme_mode or "").strip().lower()
+    if norm not in _VALID_THEME_MODES or not portal_url:
+        return False
+    data = _exchange(portal_url, "demo-session/theme", {"session": session, "theme_mode": norm})
+    return bool(isinstance(data, dict) and data.get("theme_mode") == norm)
 
 
 def revoke_demo_session(session: str, portal_url: str) -> None:
-    if re.fullmatch(r"demo-session-[A-Za-z0-9_-]{43}", session):
+    if _SESSION_PATTERN.fullmatch(session):
+        _SESSION_THEMES.pop(session, None)
         _exchange(portal_url, "demo-session/logout", {"session": session})

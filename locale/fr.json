@@ -22,7 +22,7 @@
     "signin_failed_security": "Échec de connexion : le contrôle de sécurité ne correspond pas. Veuillez réessayer.",
     "signin_failed": "Échec de connexion. Veuillez réessayer.",
     "demo_handoff_failed": "Ce lien de connexion de démonstration a expiré ou n’a pas pu être vérifié. Rouvrez le dictionnaire depuis le portail.",
-    "signin_through_portal": "Se connecter depuis Data Portal",
+    "signin_through_portal": "Se connecter depuis le Portail de données",
     "stats_tables": "tables indexées",
     "stats_schemas": "schémas",
     "stats_cadence": "cadence synchro",
@@ -552,5 +552,18 @@
     "short": "{day} {month}",
     "long": "{day} {month} {year} {time} UTC",
     "time_format": "%H:%M"
+  },
+  "api_ux": {
+    "available_badge": "API Disponible",
+    "deprecated_badge": "API Dépréciée",
+    "freshness_caption": "Fraîcheur des données : {freshness}",
+    "schema_label": "Point d'accès schéma approuvé",
+    "request_btn": "Demander la publication API",
+    "request_justification": "Justification métier",
+    "request_placeholder": "Pourquoi vos consommateurs ont-ils besoin d'une API gouvernée ?",
+    "request_submit": "Soumettre la demande API",
+    "request_too_short": "Veuillez saisir une justification d'au moins 5 caractères.",
+    "request_success": "Demande de publication soumise pour {dataset_id} (en attente d'approbation).",
+    "request_error": "Échec de la demande API : {detail}"
   }
 }

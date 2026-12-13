@@ -54,6 +54,7 @@ services:
       ENABLE_MOCK_AUTH: "true"
       DEMO_DATA: "false"
       DUCKDB_PATH: /catalog/demo-catalog.duckdb
+      DEMO_PREVIEW_CATALOG_PATH: /catalog/demo-catalog.duckdb
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       ADMIN_GROUPS: mock_admin_group
       EDITOR_GROUPS: mock_admin_group,finance_group,research_group,hr_group,it_group

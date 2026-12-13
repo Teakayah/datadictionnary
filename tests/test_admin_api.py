@@ -169,6 +169,29 @@ def test_audit_endpoint_filters_by_correlation_actor_action_and_never_leaks_secr
     assert "token" not in str(rows[0]).lower()
 
 
+def test_invalid_correlation_header_is_replaced_once_for_response_and_audit(client):
+    response = client.post(
+        "/api/v1/admin/groups-cache/flush",
+        headers={
+            "Authorization": "Bearer mock-service-operator",
+            "X-Target-Environment": "development",
+            "X-Correlation-ID": "invalid trace id",
+        },
+    )
+    assert response.status_code == 200
+    trace = response.headers["X-Correlation-ID"]
+    assert trace != "invalid trace id"
+    assert response.json()["correlation_id"] == trace
+
+    audit = client.get(
+        "/api/v1/admin/audit",
+        params={"correlation_id": trace},
+        headers={"Authorization": "Bearer mock-ops-viewer"},
+    )
+    assert audit.status_code == 200
+    assert [event["correlation_id"] for event in audit.json()] == [trace]
+
+
 def test_retry_sync_job_404_when_missing_and_200_when_present(client):
     mock_writer = MagicMock()
     mock_cur = MagicMock()
@@ -247,3 +270,99 @@ def test_admin_audit_reloads_stale_ro_snapshot_on_snapshot_out_of_date(client, t
         rt_writer.snapshot.close()
         rt_stale.snapshot.close()
         reset_write_behind_runtime()
+
+
+def test_admin_catalog_tables_and_permissions_strict_select_only(client):
+    import pandas as pd
+
+    # Non-admin caller -> 403
+    assert (
+        client.get(
+            "/api/v1/admin/catalog/tables",
+            headers={"Authorization": "Bearer mock-finance"},
+        ).status_code
+        == 403
+    )
+
+    # Demo mode listing & search filter
+    r_list = client.get(
+        "/api/v1/admin/catalog/tables",
+        params={"search": "customers"},
+        headers={"Authorization": "Bearer mock-ops-viewer"},
+    )
+    assert r_list.status_code == 200
+    items = r_list.json()
+    assert len(items) == 1
+    assert items[0]["full_name"] == "main.analytics.customers"
+    assert "finance_dept_id" in items[0]["select_principals"]
+
+    # Demo mode permissions & PII hints
+    r_perm = client.get(
+        "/api/v1/admin/catalog/tables/main/analytics/customers/permissions",
+        headers={"Authorization": "Bearer mock-ops-viewer"},
+    )
+    assert r_perm.status_code == 200
+    detail = r_perm.json()
+    assert detail["is_public"] is True
+    email_col = next(c for c in detail["columns"] if c["column_name"] == "email")
+    assert email_col["pii_hint"] == "Email"
+
+    # Unknown table -> 404; invalid identifier -> 400
+    assert (
+        client.get(
+            "/api/v1/admin/catalog/tables/main/analytics/does_not_exist/permissions",
+            headers={"Authorization": "Bearer mock-ops-viewer"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(
+            "/api/v1/admin/catalog/tables/main/analytics/bad;table/permissions",
+            headers={"Authorization": "Bearer mock-ops-viewer"},
+        ).status_code
+        == 400
+    )
+
+    # Non-demo query path excludes BROWSE-only principals from select_principals
+    def fake_run_query(sql, params):
+        if "FROM" in sql and "permissions_cache" in sql and "SELECT DISTINCT principal" in sql:
+            return pd.DataFrame([
+                {"principal": "finance_select_grp", "privilege": "SELECT"},
+                {"principal": "all_access_grp", "privilege": "ALL PRIVILEGES"},
+                {"principal": "browse_only_grp", "privilege": "BROWSE"},
+            ])
+        if "FROM" in sql and "columns_metadata" in sql:
+            return pd.DataFrame([
+                {"column_name": "ssn", "data_type": "STRING", "description": "Tax ID"},
+                {"column_name": "amount", "data_type": "DECIMAL", "description": "Total"},
+            ])
+        return pd.DataFrame([
+            {
+                "full_name": "prod.fin.ledger",
+                "catalog_name": "prod",
+                "schema_name": "fin",
+                "table_name": "ledger",
+                "description": "Ledger",
+                "steward_email": "fin@corp.test",
+                "table_type": "MANAGED",
+                "dq_score": "98",
+                "dq_status": "PASS",
+            }
+        ])
+
+    with (
+        patch("src.config.is_demo_mode", return_value=False),
+        patch("src.db.queries._base_run_query", side_effect=fake_run_query),
+    ):
+        r_uc = client.get(
+            "/api/v1/admin/catalog/tables/prod/fin/ledger/permissions",
+            headers={"Authorization": "Bearer mock-ops-viewer"},
+        )
+        assert r_uc.status_code == 200
+        body = r_uc.json()
+        assert body["select_principals"] == ["all_access_grp", "finance_select_grp"]
+        assert body["browse_only_principals"] == ["browse_only_grp"]
+        assert body["browse_only_count"] == 1
+        assert body["is_public"] is False
+        assert body["columns"][0]["pii_hint"] == "SSN"
+        assert body["columns"][1]["pii_hint"] is None

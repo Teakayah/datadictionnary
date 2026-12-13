@@ -22,6 +22,10 @@ _db_write_lock = threading.Lock()
 _shared_connection = None
 
 
+class CatalogUnavailableError(RuntimeError):
+    """The local catalog cannot be queried."""
+
+
 def _duckdb_available() -> bool:
     return bool(DUCKDB_PATH and os.path.exists(DUCKDB_PATH))
 
@@ -452,10 +456,14 @@ def _run_duckdb_query(query, params=None):
     """Uncached DuckDB query — local file is fast enough that caching adds
     overhead rather than benefit, and skipping the cache means the app
     always sees the freshest file after the nightly sync."""
-    conn = _DuckDBConn(DUCKDB_PATH)
+    conn = _get_shared_duckdb_connection()
+    if conn is None:
+        raise CatalogUnavailableError("The local catalog could not be opened.")
+    if isinstance(params, dict):
+        query, params = _to_duckdb_sql(query, params)
+    # A separate cursor keeps each request's results attached to its own query.
     with conn.cursor() as cursor:
-        cursor.execute(query, params)
-        return cursor.fetchall_as_pandas()
+        return cursor.execute(query, params).fetchdf()
 
 
 def get_user_data_adapter():

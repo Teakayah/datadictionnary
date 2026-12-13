@@ -219,3 +219,9 @@ In Kubernetes the solution runs as:
 - A `NetworkPolicy` restricting ingress to the ingress controller namespace and egress to HTTPS (443) and Redis (6379) only.
 
 See `DEPLOYMENT.md` for the full operations runbook, `docs/runbooks/sync-worker.md` for the daemon's operational behaviour, and `docs/runbooks/secret-rotation.md` for credential rotation procedures.
+
+---
+
+## Optional Discovery-to-API integration (`TABLE_DATA_API_URL`)
+
+When `TABLE_DATA_API_URL` is configured, [src/services/table_api_client.py](src/services/table_api_client.py) wraps `platform_core.table_api_client` (60 s in-memory TTL cache isolated per caller bearer token via `get_caller_table_api_token()`) so `src/pages/catalog.py` and `src/pages/search.py` display approved Table Data API capabilities and quickstart snippets without blocking reruns, while restricting **Request API Publication** to callers holding `SELECT` / `ALL PRIVILEGES` / `OWNER` grants in `permissions_cache` (excluding `BROWSE`-only grants).

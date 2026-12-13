@@ -42,6 +42,7 @@ _MOCK_ADMIN_TOKENS: dict[str, tuple[str, str]] = {
     "service-operator": ("service_operator", "Service Operator"),
     "brand-admin": ("brand_administrator", "Brand Administrator"),
     "access-approver": ("access_approver", "Access Approver"),
+    "api-steward": ("api_steward", "API Steward"),
 }
 
 

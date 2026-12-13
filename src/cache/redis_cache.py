@@ -160,3 +160,38 @@ async def delete(key: str) -> None:
         await client.delete(key)
     except Exception as exc:
         logger.debug("Redis DELETE error: %s", exc)
+
+
+async def get_ranked_page(key: str, offset: int, limit: int) -> dict[str, Any] | None:
+    """Fetch the total and a page of ranked records in a single Redis transaction."""
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        async with client.pipeline() as pipe:
+            pipe.lindex(key, 0)
+            pipe.lrange(key, offset + 1, offset + limit)
+            count, records = await pipe.execute()
+        if count is not None:
+            return {"total_count": int(count), "results": [json.loads(record) for record in records]}
+    except Exception as exc:
+        logger.debug("Redis ranked page error: %s", exc)
+    return None
+
+
+async def set_ranked_rows(key: str, rows: list[dict[str, Any]], ttl: int = 300) -> None:
+    """Replace a ranking atomically. The first list element holds the total count."""
+    client = _get_client()
+    if client is None:
+        return
+    records = [json.dumps(row, default=str) for row in rows]
+    if sum(len(record) for record in records) > 2 * 1024 * 1024:
+        return
+    try:
+        async with client.pipeline() as pipe:
+            pipe.delete(key)
+            pipe.rpush(key, str(len(records)), *records)
+            pipe.expire(key, ttl)
+            await pipe.execute()
+    except Exception as exc:
+        logger.debug("Redis ranked rows write error: %s", exc)

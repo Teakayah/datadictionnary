@@ -159,13 +159,6 @@ def get_theme_mode(
     preferences: ThemePreferences | None = None,
 ) -> str:
     """Return the active theme mode ('system' | 'light' | 'dark')."""
-    try:
-        session_mode = st.session_state.get("theme_mode")
-        if isinstance(session_mode, str) and session_mode.lower() in VALID_THEME_MODES:
-            return session_mode.lower()
-    except Exception:
-        pass
-
     default_mode = "system"
     if profile:
         prof_mode = str(profile.get("default_theme_mode", "system") or "system").strip().lower()
@@ -173,7 +166,9 @@ def get_theme_mode(
             default_mode = prof_mode
 
     try:
-        return _platform_get_theme_mode(default_mode, preferences=preferences)
+        resolved = _platform_get_theme_mode(default_mode, preferences=preferences)
+        st.session_state["theme_mode"] = resolved
+        return resolved
     except Exception:
         return default_mode
 
@@ -188,6 +183,16 @@ def set_theme_mode(
     if norm in VALID_THEME_MODES:
         _platform_set_theme_mode(norm, preferences=preferences)
         st.session_state["theme_mode"] = norm
+        if preferences is None:
+            try:
+                shared_session = str(st.session_state.get("_dd_demo_shared_session") or "")
+                portal_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip()
+                if shared_session and portal_url:
+                    from src.demo.handoff import sync_demo_theme_mode  # noqa: PLC0415
+
+                    sync_demo_theme_mode(shared_session, norm, portal_url)
+            except Exception:
+                pass
 
 
 def _format_extra_css_vars(tokens: dict[str, str]) -> str:

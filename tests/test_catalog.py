@@ -85,6 +85,7 @@ def test_catalog_demo_fixtures_are_permission_filtered(monkeypatch):
     assert {button.key for button in finance.button} == {
         "tree_main.analytics.customers",
         "tree_main.analytics.orders",
+        "tree_main.analytics.transactions",
     }
 
 

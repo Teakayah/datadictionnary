@@ -109,6 +109,62 @@ def test_render_data_sample_blocks_browse_only_table(monkeypatch):
     assert at.error[0].value == EN_LOCALE["detail"]["unauthorized"]
 
 
+def test_generated_demo_preview_shows_the_selected_table_only_to_select_personas(tmp_path, monkeypatch):
+    path = tmp_path / "generated-catalog.duckdb"
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            """
+            CREATE SCHEMA dictionary_cache;
+            CREATE SCHEMA finance;
+            CREATE TABLE finance.encumbrances AS SELECT range AS encumbrance_id FROM range(120);
+            CREATE TABLE dictionary_cache.tables_metadata AS
+            SELECT 'research_org.finance.encumbrances' AS full_name, 'finance' AS schema_name,
+                   'encumbrances' AS table_name;
+            CREATE TABLE dictionary_cache.permissions_cache AS
+            SELECT 'research_org.finance.encumbrances' AS table_full_name, *
+            FROM (VALUES ('finance_group', 'SELECT'), ('hr_group', 'BROWSE')) AS grants(principal, privilege);
+            """
+        )
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
+    monkeypatch.setenv("DEMO_DATA", "false")
+    monkeypatch.setenv("DEMO_PREVIEW_CATALOG_PATH", str(path))
+
+    def app(persona, group_filter=None):
+        import streamlit as st
+
+        from src.auth import apply_demo_persona
+        from src.ui.cards.detail import render_data_sample
+
+        apply_demo_persona(persona)
+        if group_filter:
+            st.session_state["group_filter"] = group_filter
+        render_data_sample("research_org.finance.encumbrances")
+
+    finance = AppTest.from_function(app, args=("finance",)).run()
+    assert not finance.exception
+    assert not finance.error
+    assert list(finance.dataframe[0].value.columns) == ["encumbrance_id"]
+    assert len(finance.dataframe[0].value) == 100
+
+    for group_filter in (None, "finance_group"):
+        hr = AppTest.from_function(app, args=("hr", group_filter)).run()
+        assert not hr.exception
+        assert not hr.dataframe
+        assert hr.error[0].value == EN_LOCALE["detail"]["unauthorized"]
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "false")
+    with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={
+        "research_org.finance.encumbrances"
+    }), patch("src.ui.cards.detail.get_generated_demo_preview") as demo_fetch:
+        production = AppTest.from_function(app, args=("finance",)).run()
+    demo_fetch.assert_not_called()
+    assert not production.dataframe
+    assert production.info[0].value == EN_LOCALE["detail"]["preview_disabled"]
+
+
 def test_render_data_sample_prod_never_executes_raw_sql_when_disabled(monkeypatch):
     """In non-demo mode with ENABLE_LIVE_DATA_PREVIEW=false, preview is gated cleanly."""
     monkeypatch.setenv("DEMO_DATA", "false")

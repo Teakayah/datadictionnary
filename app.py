@@ -4,8 +4,11 @@ import streamlit as st
 import os
 from urllib.parse import urlencode
 
+from pathlib import Path
+from platform_ui.chrome import append_theme_query_param, build_header_observer_js, format_brand_title
+from platform_ui.icons import get_favicon_data_uri
 from src.auth import apply_demo_persona, check_auth, is_admin, is_pipeline_user, render_signin_page, sign_out  # noqa: E402
-from src.demo.handoff import SESSION_COOKIE, redeem_demo_handoff, resolve_demo_session  # noqa: E402
+from src.demo.handoff import SESSION_COOKIE, pop_demo_session_theme, redeem_demo_handoff, resolve_demo_session  # noqa: E402
 from src.demo.personas import DEMO_PERSONAS  # noqa: E402
 from src.ui.header import render_header, render_footer, LOGO_MARK_SVG  # noqa: E402
 
@@ -13,7 +16,7 @@ from src.ui.header import render_header, render_footer, LOGO_MARK_SVG  # noqa: E
 
 
 
-from src.i18n import t  # noqa: E402
+from src.i18n import get_current_locale, t  # noqa: E402
 from src.config import (  # noqa: E402
     MOCK_DEPT,
     pipelines_enabled,
@@ -31,9 +34,11 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT != "development":
         f"(got ENVIRONMENT={ENVIRONMENT!r}). Refusing to start."
     )
 
+_LOCAL_FAVICON = Path(__file__).resolve().parent / "assets" / "favicon.png"
+_PAGE_ICON = get_favicon_data_uri() or (str(_LOCAL_FAVICON) if _LOCAL_FAVICON.exists() else None)
 st.set_page_config(
     page_title="Data Dictionary",
-    page_icon="assets/favicon.png",
+    page_icon=_PAGE_ICON,
     layout="wide",
 )
 
@@ -83,6 +88,7 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
         _browser_session = ""
     _has_handoff = _handoff_url and "demo_handoff" in st.query_params
     _shared_persona = resolve_demo_session(_browser_session, _handoff_url) if _browser_session and not _has_handoff else None
+    _portal_theme: str | None = None
     if _has_handoff:
         _handoff_code = st.query_params["demo_handoff"]
         sign_out(clear_query_params=False)
@@ -95,14 +101,28 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
             apply_demo_persona(_persona_id)
             if _shared_session:
                 st.session_state["_dd_demo_shared_session"] = _shared_session
+                _portal_theme = pop_demo_session_theme(_shared_session)
             st.query_params.from_dict({"table": _handoff_table} if _handoff_table else {})
     elif _shared_persona:
+        _portal_theme = pop_demo_session_theme(_browser_session)
         if st.session_state.get("_dd_demo_shared_session") != _browser_session:
             sign_out(clear_query_params=False)
             apply_demo_persona(_shared_persona)
             st.session_state["_dd_demo_shared_session"] = _browser_session
     elif st.session_state.get("_dd_demo_shared_session"):
         sign_out(clear_query_params=False)
+
+    if (
+        _portal_theme in ("light", "dark")
+        and not st.session_state.get("_platform_theme_explicit")
+        and not st.context.cookies.get("platform_theme_mode")
+        and not st.session_state.get("_dd_portal_theme_synced")
+    ):
+        st.session_state["_dd_portal_theme_synced"] = True
+        st.session_state["_platform_theme_mode"] = _portal_theme
+        st.session_state["theme_mode"] = _portal_theme
+        st.session_state["_platform_theme_sync_cookie"] = True
+        st.rerun()
 
     if "authenticated" not in st.session_state:
         st.session_state.authenticated = False
@@ -122,12 +142,16 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
         apply_demo_persona(_ql_dept if _ql_dept in DEMO_PERSONAS else "admin")
 
     if not st.session_state.get("authenticated"):
+        from src.ui.css import get_active_brand_profile, get_theme_mode
+        _unauth_profile = get_active_brand_profile()
+        _unauth_title = format_brand_title(t("common.app_title"), _unauth_profile)
+        _unauth_theme = get_theme_mode(_unauth_profile)
         st.html(f'''
-<div class="dd-header">
+<div class="dd-header" data-theme="{_unauth_theme}">
   <div class="dd-header-inner">
     <span class="dd-logo-link">
       {LOGO_MARK_SVG}
-      <span class="dd-logo-text">{t("common.app_title")}</span>
+      <span class="dd-logo-text">{_unauth_title}</span>
       <span class="dd-pill">{t("common.beta")}</span>
     </span>
   </div>
@@ -139,10 +163,24 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
                 "open_dictionary": "1",
                 "table": st.query_params.get("table", ""),
             })
-            st.link_button(t("auth.signin_through_portal"), f"{_public_portal_url.rstrip('/')}/?{_return_query}")
+            _return_url = append_theme_query_param(
+                f"{_public_portal_url.rstrip('/')}/?{_return_query}",
+                _unauth_theme,
+            ) or f"{_public_portal_url.rstrip('/')}/?{_return_query}"
+            st.link_button(t("auth.signin_through_portal"), _return_url)
         else:
             render_signin_page(mock=True)
         st.markdown("</div>", unsafe_allow_html=True)
+        st.html(
+            build_header_observer_js(
+                _unauth_theme,
+                locale=get_current_locale(),
+                page_title=_unauth_title,
+                enable_search_shortcut=False,
+                persist_cookie=False,
+            ),
+            unsafe_allow_javascript=True,
+        )
         render_footer()
         st.stop()
 else:

@@ -13,6 +13,7 @@ import csv
 import io
 import json
 import os
+import re
 import pandas as pd
 import numpy as np
 import streamlit as st
@@ -37,24 +38,16 @@ from src.db.databricks_adapter import _read_databricks_query, _run_databricks_qu
 
 
 
-def business_name_expr(table_alias: str = "m") -> str:
-    """Locale-aware SQL expression for the user-facing table name.
-
-    Returns ``COALESCE(<alias>.business_name_<locale>, <alias>.table_name)``
-    so every read surfaces the friendly name when present and the technical
-    name otherwise. Use as a SELECT expression — caller adds the column alias.
-    """
-    col = "business_name_fr" if get_current_locale() == "fr" else "business_name_en"
+def business_name_expr(table_alias: str = "m", *, locale: str | None = None) -> str:
+    """Select a localized business name, falling back to the technical name."""
+    col = "business_name_fr" if (locale or get_current_locale()) == "fr" else "business_name_en"
     return f"COALESCE({table_alias}.{col}, {table_alias}.table_name)"
 
 
-def business_definition_expr(table_alias: str = "m") -> str:
-    """Locale-aware SQL expression for the friendly definition (no fallback —
-    callers chain their own COALESCE if they also want the technical comment).
-    """
-    col = "business_definition_fr" if get_current_locale() == "fr" else "business_definition_en"
+def business_definition_expr(table_alias: str = "m", *, locale: str | None = None) -> str:
+    """Select a localized business definition."""
+    col = "business_definition_fr" if (locale or get_current_locale()) == "fr" else "business_definition_en"
     return f"{table_alias}.{col}"
-
 
 
 def _build_auth_filters(groups: list | tuple) -> tuple[str, dict]:
@@ -205,6 +198,45 @@ _GLOSSARY_COLUMNS = [
 ]
 
 
+def get_generated_demo_preview(
+    catalog_path: str, table_full_name: str, groups: tuple[str, ...],
+) -> pd.DataFrame | None:
+    """Read a bounded sample from the generated demo catalog. None means SELECT was denied."""
+    import duckdb
+
+    parts = table_full_name.split(".")
+    if len(parts) != 3 or not all(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", part) for part in parts):
+        return None
+    _, schema, table = parts
+    if schema.lower() == SCHEMA_CACHE.lower():
+        return None
+
+    with duckdb.connect(catalog_path, read_only=True) as conn:
+        conn.execute("SET enable_external_access = false")
+        allowed = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM dictionary_cache.tables_metadata m
+                JOIN dictionary_cache.permissions_cache p ON m.full_name = p.table_full_name
+                WHERE m.full_name = ? AND m.schema_name = ? AND m.table_name = ?
+                  AND list_contains(?, p.principal)
+                  AND list_contains(?, UPPER(TRIM(p.privilege)))
+            )
+            """,
+            [table_full_name, schema, table, [*groups, "SELECT_ALL_USERS"], sorted(_SELECT_PRIVILEGES)],
+        ).fetchone()[0]
+        if not allowed:
+            return None
+        has_sample = conn.execute(
+            "SELECT count(*) FROM information_schema.tables WHERE table_catalog = current_database() "
+            "AND table_schema = ? AND table_name = ? AND table_type = 'BASE TABLE'",
+            [schema, table],
+        ).fetchone()[0]
+        if not has_sample:
+            return pd.DataFrame()
+        return conn.execute("SELECT * FROM query_table(?) LIMIT 100", [f"{schema}.{table}"]).fetchdf()
+
+
 def _normalize_related_tables(val) -> list[str]:
     """Normalize a glossary row's related_tables column into a list of table full names."""
     if val is None:
@@ -287,17 +319,20 @@ def get_glossary_terms() -> pd.DataFrame:
         df["related_tables"] = df["related_tables"].apply(_normalize_related_tables)
         return df
 
-    sql_query = (
-        f"SELECT term, definition, calculation, domain, steward, related_tables "
-        f"FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.glossary_terms "
-        f"ORDER BY term"
-    )  # nosec B608
-    try:
-        df = _base_run_query(sql_query, {})
-    except Exception as exc:
-        logging.warning("Could not load glossary_terms table: %s", exc)
-        return pd.DataFrame(columns=_GLOSSARY_COLUMNS)
-
+    # Older generated demo snapshots used the glossary table name.
+    table_names = ("glossary_terms", "glossary") if _duckdb_available() else ("glossary_terms",)
+    df = None
+    for table in table_names:
+        sql_query = (
+            f"SELECT term, definition, calculation, domain, steward, related_tables "
+            f"FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.{table} ORDER BY term"
+        )  # nosec B608
+        try:
+            df = _base_run_query(sql_query, {})
+            break
+        except Exception as exc:
+            if table == table_names[-1]:
+                logging.warning("Could not load glossary terms (%s)", type(exc).__name__)
     if df is None or df.empty:
         return pd.DataFrame(columns=_GLOSSARY_COLUMNS)
     df = df.copy()
@@ -524,9 +559,8 @@ def _drop_score_cols(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(columns=cols).reset_index(drop=True) if cols else df
 
 
-@st.cache_data(ttl="1h", show_spinner=False)
-def search_all_metadata(query: str, groups: tuple):
-    """Hybrid search: keyword-based (BM25) + semantic vector similarity.
+def find_datasets(query: str, groups: tuple) -> pd.DataFrame:
+    """Rank authorized datasets using keyword matches and optional semantic search.
 
     Combines keyword search results from Unity Catalog metadata with semantic vector
     similarity search results. The keyword score is normalized and the semantic score
@@ -540,6 +574,10 @@ def search_all_metadata(query: str, groups: tuple):
     Returns:
         pd.DataFrame: A pandas DataFrame containing combined and sorted search results.
     """
+    query = query.strip().lower()
+    if not query:
+        return pd.DataFrame()
+
     # 1. Keyword search (carries a 0-5 `_score` column)
     keyword_results = _search_keywords(query, groups)
 
@@ -599,8 +637,13 @@ def search_all_metadata(query: str, groups: tuple):
         _HYBRID_KEYWORD_WEIGHT * kw_score + _HYBRID_SEMANTIC_WEIGHT * sem_score
     )
     return _drop_score_cols(
-        combined.sort_values("_hybrid_score", ascending=False, kind="stable")
+        combined.assign(_exact_table=combined.get("_score", 0) == 5)
+        .sort_values(["_exact_table", "_hybrid_score", "full_name"], ascending=[False, False, True])
+        .drop(columns="_exact_table")
     )
+
+
+search_all_metadata = st.cache_data(ttl="1h", show_spinner=False)(find_datasets)
 
 
 def _fetch_metadata_for_fns(full_names: list[str], groups: tuple) -> pd.DataFrame:
@@ -627,6 +670,31 @@ def _fetch_metadata_for_fns(full_names: list[str], groups: tuple) -> pd.DataFram
     return run_query(sql, params)
 
 
+def _demo_search_tables(groups: tuple) -> pd.DataFrame:
+    principals = set(groups) | {"SELECT_ALL_USERS"}
+    allowed = {
+        name for name, grants in _DEMO_GRANTS.items()
+        if principals.intersection(grants["principal"])
+    }
+    return _DEMO_TABLES[_DEMO_TABLES["full_name"].isin(allowed)]
+
+
+def _demo_keyword_matches(query: str, groups: tuple) -> pd.DataFrame:
+    matches = []
+    for table in _demo_search_tables(groups).to_dict("records"):
+        name = table["table_name"]
+        if any(query in str(table.get(key) or "").lower() for key in (
+            "full_name", "table_description", "business_name_en", "business_name_fr",
+            "business_definition_en", "business_definition_fr",
+        )):
+            matches.append({**table, "name": name, "match_type": "Table", "description": table["table_description"]})
+        columns = _DEMO_COLUMNS.get(table["full_name"], pd.DataFrame())
+        for column in columns.to_dict("records"):
+            if query in column["column_name"].lower() or query in column["comment"].lower():
+                matches.append({**table, "name": column["column_name"], "match_type": "Column", "description": column["comment"]})
+    return pd.DataFrame(matches)
+
+
 def _search_keywords(query: str, groups: tuple):
     """Search across tables, columns, and glossary terms using a UNION query.
 
@@ -640,7 +708,7 @@ def _search_keywords(query: str, groups: tuple):
     Match domains:
       1. Tables   — name, description.
       2. Columns  — name, comment, business_name override, definition override.
-      3. Glossary — term, definition (only present in demo mode today).
+      3. Glossary — term and definition.
 
     Each result row is scored to drive ordering:
       - Exact match     → 5 (Tables) / 2 (Columns)
@@ -656,75 +724,97 @@ def _search_keywords(query: str, groups: tuple):
         pd.DataFrame: pandas DataFrame of combined results, sorted by score desc.
     """
 
-    logging.info("GLOBAL SEARCH query=%s groups=%s", query, groups)
-
+    query_lower = query.lower()
+    escaped_query = query_lower.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     group_placeholders, params = _build_auth_filters(groups)
-    params["q"] = f"%{query}%"
+    params.update(exact=query_lower, prefix=f"{escaped_query}%", q=f"%{escaped_query}%")
 
-    _overrides_tbl = _get_override_table_name("business_name")
-    _table_overrides_tbl = _get_override_table_name("table_metadata")
+    overrides = _get_override_table_name("business_name")
+    table_overrides = _get_override_table_name("table_metadata")
+    cache = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    default_name = business_name_expr(locale="en")
+    default_definition = business_definition_expr(locale="en")
 
-    _bn_expr  = business_name_expr("m")
-    _bdf_expr = business_definition_expr("m")
+    sql_query = f"""
+        WITH visible AS (
+            SELECT DISTINCT p.table_full_name
+            FROM {cache}.permissions_cache p
+            WHERE p.principal IN ({group_placeholders}) OR p.principal = 'SELECT_ALL_USERS'
+        ),
+        metadata AS (
+            SELECT
+                m.full_name, m.catalog_name, m.schema_name, m.table_name,
+                COALESCE(o.description, m.comment) AS table_description,
+                m.comment AS source_description,
+                COALESCE(dq.dq_score, '') AS dq_score,
+                m.business_name_en, m.business_name_fr,
+                m.business_definition_en, m.business_definition_fr
+            FROM {cache}.tables_metadata m
+            JOIN visible p ON m.full_name = p.table_full_name
+            LEFT JOIN {table_overrides} o ON m.full_name = o.table_full_name
+            LEFT JOIN {cache}.data_quality_cache dq ON m.full_name = dq.table_full_name
+        ),
+        matching AS (
+            SELECT m.*, {default_name} AS name,
+                COALESCE({default_definition}, m.table_description) AS description,
+                'Table' AS match_type,
+                CASE
+                    WHEN %(exact)s IN (LOWER(m.full_name), LOWER(m.table_name),
+                        LOWER(m.business_name_en), LOWER(m.business_name_fr)) THEN 5
+                    WHEN LOWER(m.table_name) LIKE %(prefix)s ESCAPE '!'
+                        OR LOWER(m.business_name_en) LIKE %(prefix)s ESCAPE '!'
+                        OR LOWER(m.business_name_fr) LIKE %(prefix)s ESCAPE '!' THEN 4
+                    WHEN LOWER(m.table_name) LIKE %(q)s ESCAPE '!'
+                        OR LOWER(m.full_name) LIKE %(q)s ESCAPE '!'
+                        OR LOWER(m.business_name_en) LIKE %(q)s ESCAPE '!'
+                        OR LOWER(m.business_name_fr) LIKE %(q)s ESCAPE '!' THEN 3
+                    ELSE 2
+                END AS _score
+            FROM metadata m
+            WHERE LOWER(m.full_name) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.table_name) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.table_description) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.source_description) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.business_name_en) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.business_name_fr) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.business_definition_en) LIKE %(q)s ESCAPE '!'
+                OR LOWER(m.business_definition_fr) LIKE %(q)s ESCAPE '!'
 
-    sql_query = (
-        """
-        SELECT DISTINCT
-            m.full_name,
-            """ + _bn_expr + """ AS name,
-            'Table' AS match_type,
-            COALESCE(""" + _bdf_expr + """, o.description, m.comment) AS description,
-            m.catalog_name, m.schema_name, m.table_name,
-            COALESCE(""" + _bdf_expr + """, o.description, m.comment) AS table_description,
-            COALESCE(dq.dq_score, '') AS dq_score,
-            m.business_name_en, m.business_name_fr,
-            m.business_definition_en, m.business_definition_fr
-        FROM {0}.{1}.tables_metadata m
-        JOIN {0}.{1}.permissions_cache p ON m.full_name = p.table_full_name
-        LEFT JOIN {3} o ON m.full_name = o.table_full_name
-        LEFT JOIN {0}.{1}.data_quality_cache dq ON m.full_name = dq.table_full_name
-        WHERE (
-              m.table_name LIKE %(q)s
-              OR m.comment LIKE %(q)s
-              OR o.description LIKE %(q)s
-              OR m.business_name_en LIKE %(q)s
-              OR m.business_name_fr LIKE %(q)s
-              OR m.business_definition_en LIKE %(q)s
-              OR m.business_definition_fr LIKE %(q)s
+            UNION ALL
+
+            SELECT m.*, COALESCE(ob.business_name, c.column_name) AS name,
+                COALESCE(ob.definition, c.comment) AS description, 'Column' AS match_type,
+                CASE
+                    WHEN %(exact)s IN (LOWER(c.column_name), LOWER(ob.business_name)) THEN 2
+                    WHEN LOWER(c.column_name) LIKE %(prefix)s ESCAPE '!'
+                        OR LOWER(ob.business_name) LIKE %(prefix)s ESCAPE '!' THEN 1
+                    ELSE 0
+                END AS _score
+            FROM {cache}.columns_metadata c
+            JOIN metadata m ON c.table_full_name = m.full_name
+            LEFT JOIN {overrides} ob
+                ON ob.table_full_name = c.table_full_name AND ob.column_name = c.column_name
+                AND ob.status = 'published'
+            WHERE LOWER(c.column_name) LIKE %(q)s ESCAPE '!'
+                OR LOWER(c.comment) LIKE %(q)s ESCAPE '!'
+                OR LOWER(ob.business_name) LIKE %(q)s ESCAPE '!'
+                OR LOWER(ob.definition) LIKE %(q)s ESCAPE '!'
+        ),
+        ranked AS (
+            SELECT matching.*, ROW_NUMBER() OVER (
+                PARTITION BY full_name
+                ORDER BY _score DESC, match_type DESC, name, description
+            ) AS match_position
+            FROM matching
         )
-          AND (p.principal IN ({2}) OR p.principal = 'SELECT_ALL_USERS')
+        SELECT * FROM ranked WHERE match_position = 1
+    """  # nosec B608
 
-        UNION ALL
-
-        SELECT DISTINCT
-            c.table_full_name AS full_name,
-            COALESCE(ob.business_name, c.column_name) AS name,
-            'Column' AS match_type,
-            COALESCE(ob.definition, c.comment) AS description,
-            t.catalog_name, t.schema_name, t.table_name,
-            COALESCE(ot.description, t.comment) AS table_description,
-            COALESCE(dq.dq_score, '') AS dq_score,
-            t.business_name_en, t.business_name_fr,
-            t.business_definition_en, t.business_definition_fr
-        FROM {0}.{1}.columns_metadata c
-        JOIN {0}.{1}.permissions_cache p ON c.table_full_name = p.table_full_name
-        JOIN {0}.{1}.tables_metadata t ON c.table_full_name = t.full_name
-        LEFT JOIN {3} ot ON c.table_full_name = ot.table_full_name
-        LEFT JOIN {0}.{1}.data_quality_cache dq ON c.table_full_name = dq.table_full_name
-        LEFT JOIN {4} ob ON ob.table_full_name = c.table_full_name AND ob.column_name = c.column_name
-        WHERE (
-            c.column_name LIKE %(q)s OR c.comment LIKE %(q)s
-            OR ob.business_name LIKE %(q)s OR ob.definition LIKE %(q)s
-          )
-          AND (p.principal IN ({2}) OR p.principal = 'SELECT_ALL_USERS')
-
-        LIMIT 500
-    """
-    ).format(CATALOG_CACHE, SCHEMA_CACHE, group_placeholders, _table_overrides_tbl, _overrides_tbl)  # nosec B608
-
-    sql_results = run_query(sql_query, params)
+    demo_mode = is_demo_mode()
+    sql_results = _demo_keyword_matches(query_lower, groups) if demo_mode else run_query(sql_query, params)
 
     if sql_results is not None and not sql_results.empty:
+        sql_results = sql_results.drop(columns=["match_position", "source_description"], errors="ignore")
         if "match_type" not in sql_results.columns:
             sql_results = sql_results.assign(match_type="Table")
         if "name" not in sql_results.columns:
@@ -740,7 +830,9 @@ def _search_keywords(query: str, groups: tuple):
     term_matches = []
     glossary_source = get_glossary_terms() if query else pd.DataFrame()
     if glossary_source is not None and not glossary_source.empty and query:
-        _allowed_fns = get_authorized_table_names(groups)
+        _allowed_fns = (
+            set(_demo_search_tables(groups)["full_name"]) if demo_mode else get_authorized_table_names(groups)
+        )
         query_lower = query.lower()
         mask = glossary_source["term"].fillna("").astype(str).str.lower().str.contains(
             query_lower, regex=False, na=False
@@ -751,8 +843,8 @@ def _search_keywords(query: str, groups: tuple):
         # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
         for row in glossary_df.to_dict("records"):
             related_tables = _normalize_related_tables(row.get("related_tables", []))
-            target_table = related_tables[0] if related_tables else ""
-            if target_table and target_table not in _allowed_fns:
+            target_table = next((name for name in related_tables if name in _allowed_fns), "")
+            if not target_table:
                 continue
             parts = target_table.split(".")
             term_matches.append(
@@ -766,6 +858,7 @@ def _search_keywords(query: str, groups: tuple):
                     "schema_name": parts[1] if len(parts) == 3 else "",
                     "table_name": parts[2] if len(parts) == 3 else "",
                     "dq_score": "",
+                    "_score": 1,
                 }
             )
 
@@ -782,7 +875,7 @@ def _search_keywords(query: str, groups: tuple):
     if combined is None or combined.empty:
         return combined
 
-    q_lower = query.lower()
+    q_lower = query_lower
 
     # ⚡ Bolt: Replace .apply() with vectorized scoring for faster performance
     combined = combined.copy()
@@ -800,8 +893,9 @@ def _search_keywords(query: str, groups: tuple):
     table_mask = mtypes == "Table"
     if table_mask.any():
         table_names = names[table_mask]
+        table_ids = combined.loc[table_mask, "full_name"].fillna("").astype(str).str.lower().to_numpy()
         scores[table_mask] = np.where(
-            table_names == q_lower, 5,
+            (table_names == q_lower) | (table_ids == q_lower), 5,
             np.where(
                 np.char.startswith(table_names.astype(str), q_lower), 4,
                 np.where(np.char.find(table_names.astype(str), q_lower) != -1, 3, 2)
@@ -817,9 +911,14 @@ def _search_keywords(query: str, groups: tuple):
             np.where(np.char.startswith(col_names.astype(str), q_lower), 1, 0)
         )
 
-    combined["_score"] = scores
+    supplied_scores = combined.get("_score", pd.Series(index=combined.index, dtype=float))
+    combined["_score"] = supplied_scores.fillna(pd.Series(scores, index=combined.index))
     return (
-        combined.sort_values("_score", ascending=False)
+        combined.sort_values(
+            ["_score", "full_name", "match_type", "name"],
+            ascending=[False, True, False, True],
+        )
+        .drop_duplicates("full_name")
         .reset_index(drop=True)
     )
 

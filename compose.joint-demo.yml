@@ -61,6 +61,7 @@ services:
       - "127.0.0.1:8501:8501"
     environment:
       <<: [*dictionary-demo-env, *redis-common-env]
+      DEMO_PREVIEW_CATALOG_PATH: /catalog/joint-catalog.duckdb
       WRITE_BEHIND_ENABLED: "true"
       DUCKDB_READ_ONLY: "true"
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb

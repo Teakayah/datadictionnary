@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from platform_core.db import ReadOnlyDuckDBManager
-from platform_core.outbox import SnapshotOutOfDate, WriteBehindStore, utc_now_iso
+from platform_core.outbox import WriteBehindStore, run_with_snapshot_reload, utc_now_iso
 from platform_core.redis_client import RedisClient, get_redis_client
 
 from src.config import is_write_behind_enabled
@@ -160,23 +160,19 @@ class DictionaryWriteBehindRuntime:
     ) -> list[dict[str, Any]]:
         """Read baseline rows from RO DuckDB merged with Redis overlay, reloading stale snapshots."""
         pk_field = DURABLE_TABLE_PKS[table]
-        for attempt in range(2):
+
+        def _read() -> list[dict[str, Any]]:
             base_rows, generation = self.snapshot.read_table_with_generation(table)
             _attach_synthetic_pk(table, base_rows)
-            try:
-                return self.outbox.read_merged(
-                    table,
-                    base_rows,
-                    pk_field,
-                    snapshot_generation=generation,
-                    pk_value=pk_value,
-                )
-            except SnapshotOutOfDate:
-                if attempt == 0 and self.reload_snapshot_if_present():
-                    continue
-                # Even without a local snapshot file on disk, bump to floor if disk file isn't available yet
-                raise
-        return []  # pragma: no cover
+            return self.outbox.read_merged(
+                table,
+                base_rows,
+                pk_field,
+                snapshot_generation=generation,
+                pk_value=pk_value,
+            )
+
+        return run_with_snapshot_reload(_read, self.reload_snapshot_if_present)
 
     def upsert(
         self,

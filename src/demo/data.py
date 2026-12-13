@@ -66,6 +66,25 @@ _DEMO_SCHEMA_GROUPS = {
     ("main", "staging"): {"it_group", "all_employees_id"},
 }
 
+DEMO_PREVIEW_ROWS = {
+    "main.analytics.customers": [
+        {"customer_id": 1, "email": "customer1@example.test", "segment": "Retail", "created_at": "2026-01-05"},
+        {"customer_id": 2, "email": "customer2@example.test", "segment": "Business", "created_at": "2026-01-06"},
+    ],
+    "main.analytics.orders": [
+        {"order_id": 101, "customer_id": 1, "amount": 52.50, "order_date": "2026-02-02"},
+        {"order_id": 102, "customer_id": 2, "amount": 125.00, "order_date": "2026-02-03"},
+    ],
+    "main.analytics.transactions": [
+        {"transaction_id": 1, "order_id": 101, "customer_id": 1, "amount": 52.50, "type": "DEBIT"},
+        {"transaction_id": 2, "order_id": 102, "customer_id": 2, "amount": 125.00, "type": "DEBIT"},
+    ],
+    "main.staging.raw_events": [
+        {"event_id": "event-1", "customer_id": 1, "event_type": "order_created", "ts": "2026-02-02T14:00:00Z"},
+        {"event_id": "event-2", "customer_id": 2, "event_type": "order_created", "ts": "2026-02-03T16:30:00Z"},
+    ],
+}
+
 _DEMO_GRANTS = {
     "main.analytics.customers": pd.DataFrame({
         "principal": ["finance_dept_id", "all_employees_id", "SELECT_ALL_USERS"],
@@ -76,8 +95,8 @@ _DEMO_GRANTS = {
         "privilege":  ["SELECT",          "SELECT"],
     }),
     "main.analytics.transactions": pd.DataFrame({
-        "principal": ["finance_dept_id"],
-        "privilege":  ["SELECT"],
+        "principal": ["finance_group", "finance_dept_id"],
+        "privilege":  ["SELECT", "SELECT"],
     }),
     "main.staging.raw_events": pd.DataFrame({
         "principal": ["all_employees_id"],

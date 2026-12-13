@@ -175,67 +175,23 @@ class TestLocaleHelpers:
 class TestSearchBilingualWhere:
     """The keyword search SQL must include all 4 bilingual columns in WHERE."""
 
-    def _get_search_sql(self) -> str:
-        """Extract the SQL string built inside _search_keywords without running it."""
+    @pytest.mark.parametrize("field", (
+        "business_name_en", "business_name_fr", "business_definition_en", "business_definition_fr",
+    ))
+    def test_keyword_search_checks_bilingual_fields(self, field):
         from src.db import queries
-        from src.config import CATALOG_CACHE, SCHEMA_CACHE
 
-        with patch.object(queries, "get_current_locale", return_value="en"), \
-             patch.object(queries, "_duckdb_available", return_value=False):
-            group_placeholders = "%(group_0)s"
-            bn_expr = queries.business_name_expr("m")
-            bdf_expr = queries.business_definition_expr("m")
+        with (
+            patch.object(queries, "is_demo_mode", return_value=False),
+            patch.object(queries, "_duckdb_available", return_value=False),
+            patch.object(queries, "get_glossary_terms", return_value=pd.DataFrame()),
+            patch.object(queries, "run_query", return_value=pd.DataFrame()) as run_query,
+        ):
+            queries._search_keywords("Engagements", ("finance_group",))
 
-            sql = (
-                """
-                SELECT DISTINCT
-                    m.full_name,
-                    """ + bn_expr + """ AS name,
-                    'Table' AS match_type,
-                    COALESCE(""" + bdf_expr + """, m.comment) AS description,
-                    m.catalog_name, m.schema_name, m.table_name,
-                    COALESCE(""" + bdf_expr + """, m.comment) AS table_description,
-                    m.business_name_en, m.business_name_fr,
-                    m.business_definition_en, m.business_definition_fr
-                FROM {0}.{1}.tables_metadata m
-                JOIN {0}.{1}.permissions_cache p ON m.full_name = p.table_full_name
-                WHERE (
-                      m.table_name LIKE %(q)s
-                      OR m.comment LIKE %(q)s
-                      OR m.business_name_en LIKE %(q)s
-                      OR m.business_name_fr LIKE %(q)s
-                      OR m.business_definition_en LIKE %(q)s
-                      OR m.business_definition_fr LIKE %(q)s
-                )
-                  AND (p.principal IN ({2}) OR p.principal = 'SELECT_ALL_USERS')
-                LIMIT 50
-                """
-            ).format(CATALOG_CACHE, SCHEMA_CACHE, group_placeholders)
-        return sql
-
-    def test_search_sql_matches_business_name_en(self):
-        sql = self._get_search_sql()
-        assert "m.business_name_en LIKE %(q)s" in sql
-
-    def test_search_sql_matches_business_name_fr(self):
-        sql = self._get_search_sql()
-        assert "m.business_name_fr LIKE %(q)s" in sql
-
-    def test_search_sql_matches_business_definition_en(self):
-        sql = self._get_search_sql()
-        assert "m.business_definition_en LIKE %(q)s" in sql
-
-    def test_search_sql_matches_business_definition_fr(self):
-        sql = self._get_search_sql()
-        assert "m.business_definition_fr LIKE %(q)s" in sql
-
-    def test_actual_search_sql_has_bilingual_where(self):
-        """Verify the live _search_keywords SQL includes the bilingual WHERE columns."""
-        import inspect
-        from src.db import queries
-        src = inspect.getsource(queries._search_keywords)
-        assert "business_name_en LIKE" in src
-        assert "business_name_fr LIKE" in src
+        sql, params = run_query.call_args.args
+        assert f"LOWER(m.{field}) LIKE %(q)s" in sql
+        assert params["q"] == "%engagements%"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

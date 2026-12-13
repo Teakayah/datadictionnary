@@ -21,12 +21,7 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from platform_core.middleware import (
-    CorrelationIDMiddleware,
-    SecurityHeadersMiddleware,
-    build_cors_origins,
-)
+from platform_core.middleware import build_cors_origins, register_platform_middleware
 
 from src.api.auth import _validate_auth_config, validate_token
 from src.api.routers import admin, browser_auth, health, lineage, search, tables
@@ -73,24 +68,21 @@ app = FastAPI(
     ],
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
+register_platform_middleware(
+    app,
+    allowed_origins=ALLOWED_ORIGINS,
     allow_credentials=False,          # Bearer token in header, never cookies
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=[
+    allow_methods=("GET", "POST", "OPTIONS"),
+    allow_headers=(
         "Authorization",
         "Content-Type",
         "Accept",
         "X-Correlation-ID",
         "X-Target-Environment",
         "Idempotency-Key",
-    ],
-    expose_headers=["X-Correlation-ID"],
+    ),
+    expose_headers=("X-Correlation-ID",),
 )
-app.add_middleware(CorrelationIDMiddleware)
-# Security headers on every response (registered last so it wraps all others)
-app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(health.router)
 app.include_router(browser_auth.router)
