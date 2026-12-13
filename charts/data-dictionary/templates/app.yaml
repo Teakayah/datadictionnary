@@ -5,6 +5,9 @@
 {{- if .Values.app.hpa -}}
 {{- $_ := set $vals "hpa" .Values.app.hpa -}}
 {{- end -}}
+{{- if and .Values.demoCatalog.enabled .Values.config.DUCKDB_PATH -}}
+{{- $_ := set $vals.config "DEMO_PREVIEW_CATALOG_PATH" .Values.config.DUCKDB_PATH -}}
+{{- end -}}
 {{- $cmd := list "streamlit" "run" "app.py" (printf "--server.port=%d" $port) "--server.address=0.0.0.0" "--server.headless=true" -}}
 {{- if .Values.app.baseUrlPath -}}
 {{- $cmd = append $cmd (printf "--server.baseUrlPath=%s" .Values.app.baseUrlPath) -}}

@@ -188,7 +188,7 @@ def test_get_table_health_stats_demo():
     from src.ui.cards.health import _get_table_health_stats
     with patch("src.ui.cards.health.is_demo_mode", return_value=True):
         df = _get_table_health_stats(("finance_group",))
-        assert df[["schema_name", "total"]].values.tolist() == [["analytics", 2]]
+        assert df[["schema_name", "total"]].values.tolist() == [["analytics", 3]]
         assert _get_table_health_stats(("hr_group",)).empty
 
 def test_get_table_health_stats_db():

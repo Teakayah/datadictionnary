@@ -962,11 +962,11 @@ def test_render_data_sample():
         from src.ui.cards.detail import render_data_sample
 
         st.session_state["user_groups"] = ["admin"]
-        render_data_sample("main.public.test")
+        render_data_sample("main.analytics.transactions")
 
     # Test Authorized (Demo Mode)
     at = AppTest.from_function(render_sample)
-    with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.public.test"}):
+    with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.analytics.transactions"}):
         with patch("src.ui.cards.detail.is_demo_mode", return_value=True):
             at.run()
             assert not at.exception

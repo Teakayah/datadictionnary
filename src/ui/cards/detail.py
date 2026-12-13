@@ -16,8 +16,9 @@ from src.audit import (
     save_table_metadata,
 )
 import src.auth
-from src.config import MAX_BUSINESS_NAME_LEN, MAX_DEFINITION_LEN, is_demo_mode
-from src.db.queries import get_select_authorized_table_names
+from src.config import MAX_BUSINESS_NAME_LEN, MAX_DEFINITION_LEN, get_demo_preview_catalog_path, is_demo_mode
+from src.db.queries import get_generated_demo_preview, get_select_authorized_table_names
+from src.demo.data import DEMO_PREVIEW_ROWS
 from src.i18n import t
 from src.ui.cards._shared import _render_empty_state
 from src.ui.css import VIS_WIDE_CSS
@@ -360,8 +361,11 @@ def _fetch_live_preview_from_table_api(
     return pd.DataFrame(rows or []), None
 
 
-@st.dialog(t("detail.data_sample"), width="large")
 def render_data_sample(table_full_name: str):
+    st.dialog(t("detail.data_sample"), width="large")(_render_data_sample)(table_full_name)
+
+
+def _render_data_sample(table_full_name: str) -> None:
     st.markdown(VIS_WIDE_CSS, unsafe_allow_html=True)
     st.markdown(f"**{table_full_name}**")
 
@@ -371,15 +375,20 @@ def render_data_sample(table_full_name: str):
         if st.session_state.get("user_groups") else ("none",)
     )
     active_group = st.session_state.get("group_filter")
-    query_groups = (active_group,) if active_group else groups
-    _select_allowed = get_select_authorized_table_names(query_groups)
-    if table_full_name not in _select_allowed:
-        st.error(t("detail.unauthorized"))
-        return
+    query_groups = (active_group,) if active_group in groups else groups
 
     try:
-        if is_demo_mode():
-            df = pd.DataFrame({"id": [1, 2, 3], "status": ["NEW", "SHIPPED", "CLOSED"]})
+        demo_catalog = get_demo_preview_catalog_path()
+        if demo_catalog:
+            df = get_generated_demo_preview(demo_catalog, table_full_name, query_groups)
+            if df is None:
+                st.error(t("detail.unauthorized"))
+                return
+        elif table_full_name not in get_select_authorized_table_names(query_groups):
+            st.error(t("detail.unauthorized"))
+            return
+        elif is_demo_mode():
+            df = pd.DataFrame(DEMO_PREVIEW_ROWS.get(table_full_name, []))
         else:
             if os.getenv("ENABLE_LIVE_DATA_PREVIEW", "false").strip().lower() != "true":
                 st.info(t("detail.preview_disabled"))

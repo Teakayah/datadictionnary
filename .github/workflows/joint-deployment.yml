@@ -9,11 +9,20 @@ on:
         description: Data Portal branch, tag, or commit to test
         required: true
         type: string
+      platform_common_ref:
+        description: Shared platform revision used to build all demo images
+        type: string
       table_data_api_repository:
         description: Optional Table Data API repository (owner/repo) for the four-app rehearsal
         type: string
       admin_console_repository:
         description: Optional Admin Console repository (owner/repo) for the four-app rehearsal
+        type: string
+      table_data_api_ref:
+        description: Table Data API revision for the four-app rehearsal
+        type: string
+      admin_console_ref:
+        description: Admin Console revision for the four-app rehearsal
         type: string
       companion_ref:
         description: Git ref present in both companion repositories
@@ -65,7 +74,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Teakayah/data-platform-common
-          ref: feat/common-platform
+          ref: ${{ inputs.platform_common_ref || vars.PLATFORM_COMMON_REF || 'feat/common-platform' }}
           token: ${{ secrets.PLATFORM_COMMON_TOKEN || github.token }}
           path: data-platform-common
           persist-credentials: false
@@ -87,7 +96,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.table_data_api_repository }}
-          ref: ${{ inputs.companion_ref }}
+          ref: ${{ inputs.table_data_api_ref || inputs.companion_ref }}
           token: ${{ secrets.COMPANIONS_READ_TOKEN || github.token }}
           path: table-data-api
           persist-credentials: false
@@ -96,7 +105,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.admin_console_repository }}
-          ref: ${{ inputs.companion_ref }}
+          ref: ${{ inputs.admin_console_ref || inputs.companion_ref }}
           token: ${{ secrets.COMPANIONS_READ_TOKEN || github.token }}
           path: admin-console
           persist-credentials: false
@@ -105,6 +114,11 @@ jobs:
           git log -1 --oneline
           git -C ../dataportal log -1 --oneline
           git -C ../data-platform-common log -1 --oneline
+          for companion in table-data-api admin-console; do
+            if [ -d "../$companion/.git" ]; then
+              git -C "../$companion" log -1 --oneline
+            fi
+          done
       - name: Build and check the joint Compose demo
         run: |
           docker compose -f compose.joint-demo.yml config -q

@@ -16,7 +16,7 @@ overrides are joined back into the core search and catalog queries in
 ``src.db.queries``, providing immediate feedback for user edits.
 """
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 
 import logging
@@ -198,6 +198,73 @@ def _require_table_authorization(table_full_name: str, action: str) -> None:
         )
 
 
+def _save_table_metadata_write_behind(
+    table_full_name: str,
+    description: Optional[str],
+    steward_email: Optional[str],
+    user_name: str,
+) -> None:
+    """Persist table metadata changes via the write-behind outbox."""
+    rt = get_write_behind_runtime()
+    if rt is None:
+        return
+    from platform_core.outbox import utc_now_iso
+
+    existing_rows = rt.read_merged("table_metadata_overrides", pk_value=table_full_name)
+    existing = existing_rows[0] if existing_rows else {}
+    merged_row = {
+        "table_full_name": table_full_name,
+        "description": description if description is not None else existing.get("description"),
+        "steward_email": steward_email if steward_email is not None else existing.get("steward_email"),
+        "updated_by": user_name,
+        "updated_at": utc_now_iso(),
+    }
+    rt.upsert("table_metadata_overrides", merged_row, actor=user_name)
+    if description is not None:
+        log_audit_event("table_description_change", "TABLE", table_full_name, "N/A", description)
+    if steward_email is not None:
+        log_audit_event("table_steward_change", "TABLE", table_full_name, "N/A", steward_email)
+
+
+def _save_table_metadata_duckdb(
+    table_full_name: str,
+    description: Optional[str],
+    steward_email: Optional[str],
+    user_name: str,
+) -> None:
+    """Persist table metadata changes into DuckDB and enqueue warehouse sync."""
+    conn = _get_write_connection()
+    with conn.cursor() as cursor:
+        cursor.execute_write(
+            """
+            INSERT INTO user_data.table_metadata_overrides
+                (table_full_name, description, steward_email, updated_by, updated_at)
+            VALUES (%(fn)s, %(desc)s, %(stew)s, %(by)s, current_localtimestamp())
+            ON CONFLICT (table_full_name) DO UPDATE SET
+                description   = COALESCE(excluded.description,   user_data.table_metadata_overrides.description),
+                steward_email = COALESCE(excluded.steward_email, user_data.table_metadata_overrides.steward_email),
+                updated_by    = excluded.updated_by,
+                updated_at    = current_localtimestamp()
+            """,
+            {
+                "fn":   table_full_name,
+                "desc": description,
+                "stew": steward_email,
+                "by":   user_name,
+            },
+        )
+
+    if description is not None:
+        enqueue_sync("TABLE_DESC", table_full_name, {"definition": description}, user_name)
+        log_audit_event("table_description_change", "TABLE", table_full_name, "N/A", description)
+
+    if steward_email is not None:
+        enqueue_sync("STEWARD", table_full_name, {"steward_email": steward_email}, user_name)
+        log_audit_event("table_steward_change", "TABLE", table_full_name, "N/A", steward_email)
+
+    _checkpoint_user_data()
+
+
 def save_table_metadata(
     table_full_name: str,
     description: Optional[str] = None,
@@ -226,55 +293,9 @@ def save_table_metadata(
     user_name = st.session_state.get("user_name", "unknown")
 
     if write_behind_active() and not is_demo_mode():
-        rt = get_write_behind_runtime()
-        if rt is not None:
-            from platform_core.outbox import utc_now_iso
-
-            existing_rows = rt.read_merged("table_metadata_overrides", pk_value=table_full_name)
-            existing = existing_rows[0] if existing_rows else {}
-            merged_row = {
-                "table_full_name": table_full_name,
-                "description": description if description is not None else existing.get("description"),
-                "steward_email": steward_email if steward_email is not None else existing.get("steward_email"),
-                "updated_by": user_name,
-                "updated_at": utc_now_iso(),
-            }
-            rt.upsert("table_metadata_overrides", merged_row, actor=user_name)
-            if description is not None:
-                log_audit_event("table_description_change", "TABLE", table_full_name, "N/A", description)
-            if steward_email is not None:
-                log_audit_event("table_steward_change", "TABLE", table_full_name, "N/A", steward_email)
+        _save_table_metadata_write_behind(table_full_name, description, steward_email, user_name)
     elif _duckdb_available():
-        conn = _get_write_connection()
-        with conn.cursor() as cursor:
-            cursor.execute_write(
-                """
-                INSERT INTO user_data.table_metadata_overrides
-                    (table_full_name, description, steward_email, updated_by, updated_at)
-                VALUES (%(fn)s, %(desc)s, %(stew)s, %(by)s, current_localtimestamp())
-                ON CONFLICT (table_full_name) DO UPDATE SET
-                    description   = COALESCE(excluded.description,   user_data.table_metadata_overrides.description),
-                    steward_email = COALESCE(excluded.steward_email, user_data.table_metadata_overrides.steward_email),
-                    updated_by    = excluded.updated_by,
-                    updated_at    = current_localtimestamp()
-                """,
-                {
-                    "fn":   table_full_name,
-                    "desc": description,
-                    "stew": steward_email,
-                    "by":   user_name,
-                },
-            )
-
-        if description is not None:
-            enqueue_sync("TABLE_DESC", table_full_name, {"definition": description}, user_name)
-            log_audit_event("table_description_change", "TABLE", table_full_name, "N/A", description)
-
-        if steward_email is not None:
-            enqueue_sync("STEWARD", table_full_name, {"steward_email": steward_email}, user_name)
-            log_audit_event("table_steward_change", "TABLE", table_full_name, "N/A", steward_email)
-
-        _checkpoint_user_data()
+        _save_table_metadata_duckdb(table_full_name, description, steward_email, user_name)
 
     search_all_metadata.clear()
     get_authorized_tables.clear()
@@ -294,33 +315,35 @@ def get_table_columns(table_full_name: str) -> pd.DataFrame:
     return run_query(cols_query, {"table_full_name": table_full_name})
 
 
-def get_column_overrides(table_full_name: str) -> dict:
-    """Return published column overrides for a table, keyed by column name."""
-    if is_demo_mode():
-        return {
-            col: {k: v for k, v in data.items() if k != "status"}
-            for col, data in st.session_state.get(_DEMO_BN_KEY, {}).get(table_full_name, {}).items()
-            if data.get("status", "published") == "published"
-        }
-    if write_behind_active():
-        try:
-            rt = get_write_behind_runtime()
-            if rt is not None:
-                rows = rt.read_merged("business_name_overrides")
-                return {
-                    str(r.get("column_name", "")): {
-                        "business_name": str(r.get("business_name", "") or ""),
-                        "definition": str(r.get("definition", "") or ""),
-                        "edited_by": str(r.get("edited_by", "") or ""),
-                        "edited_at": str(r.get("edited_at", "") or ""),
-                    }
-                    for r in rows
-                    if r.get("table_full_name") == table_full_name
-                    and r.get("status", "published") == "published"
-                }
-        except Exception as exc:
-            log.warning("Could not fetch write-behind column overrides for %s: %s", table_full_name, exc)
-        return {}
+def _format_column_override_row(row: dict) -> dict[str, str]:
+    """Normalize a column override record across write-behind and SQL rows."""
+    return {
+        "business_name": str(row.get("business_name", "") or ""),
+        "definition": str(row.get("definition", "") or ""),
+        "edited_by": str(row.get("edited_by", "") or ""),
+        "edited_at": str(row.get("edited_at", "") or ""),
+    }
+
+
+def _get_column_overrides_write_behind(table_full_name: str) -> dict:
+    """Read published column overrides from the write-behind runtime."""
+    try:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rows = rt.read_merged("business_name_overrides")
+            return {
+                str(r.get("column_name", "")): _format_column_override_row(r)
+                for r in rows
+                if r.get("table_full_name") == table_full_name
+                and r.get("status", "published") == "published"
+            }
+    except Exception as exc:
+        log.warning("Could not fetch write-behind column overrides for %s: %s", table_full_name, exc)
+    return {}
+
+
+def _get_column_overrides_db(table_full_name: str) -> dict:
+    """Read published column overrides from DuckDB / database connection."""
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
@@ -333,12 +356,7 @@ def get_column_overrides(table_full_name: str) -> dict:
             rows = cursor.fetchall_as_pandas()
             if rows is not None and not rows.empty:
                 return {
-                    str(r.get("column_name", "")): {
-                        "business_name": str(r.get("business_name", "") or ""),
-                        "definition":    str(r.get("definition", "") or ""),
-                        "edited_by":     str(r.get("edited_by", "")),
-                        "edited_at":     str(r.get("edited_at", "")),
-                    }
+                    str(r.get("column_name", "")): _format_column_override_row(r)
                     for r in rows.to_dict("records")
                 }
     except Exception as exc:
@@ -347,6 +365,19 @@ def get_column_overrides(table_full_name: str) -> dict:
             table_full_name, exc,
         )
     return {}
+
+
+def get_column_overrides(table_full_name: str) -> dict:
+    """Return published column overrides for a table, keyed by column name."""
+    if is_demo_mode():
+        return {
+            col: {k: v for k, v in data.items() if k != "status"}
+            for col, data in st.session_state.get(_DEMO_BN_KEY, {}).get(table_full_name, {}).items()
+            if data.get("status", "published") == "published"
+        }
+    if write_behind_active():
+        return _get_column_overrides_write_behind(table_full_name)
+    return _get_column_overrides_db(table_full_name)
 
 
 def _upsert_column_override_demo(override: ColumnOverride) -> None:
@@ -623,32 +654,34 @@ def reject_business_name(table_full_name: str, column_name: str) -> None:
 # ── Table-level friendly-name overrides (bilingual, admin-approved) ──────────
 
 
-def get_table_business_name_override(table_full_name: str) -> dict:
-    """Return the published bilingual friendly-name override for a table."""
-    if is_demo_mode():
-        entry = st.session_state.get(_DEMO_TBN_KEY, {}).get(table_full_name)
-        if not entry or entry.get("status", "published") != "published":
-            return {}
-        return {k: v for k, v in entry.items() if k != "status"}
-    if write_behind_active():
-        try:
-            rt = get_write_behind_runtime()
-            if rt is not None:
-                rows = rt.read_merged("table_business_name_overrides", pk_value=table_full_name)
-                if not rows or rows[0].get("status", "published") != "published":
-                    return {}
-                r = rows[0]
-                return {
-                    "business_name_en": str(r.get("business_name_en") or ""),
-                    "business_name_fr": str(r.get("business_name_fr") or ""),
-                    "business_definition_en": str(r.get("business_definition_en") or ""),
-                    "business_definition_fr": str(r.get("business_definition_fr") or ""),
-                    "edited_by": str(r.get("edited_by") or ""),
-                    "edited_at": str(r.get("edited_at") or ""),
-                }
-        except Exception as exc:
-            log.warning("Could not fetch write-behind table friendly name for %s: %s", table_full_name, exc)
-        return {}
+def _format_table_business_name_row(row: Any) -> dict[str, str]:
+    """Normalize a bilingual table friendly-name override row."""
+    return {
+        "business_name_en": str(row.get("business_name_en") or ""),
+        "business_name_fr": str(row.get("business_name_fr") or ""),
+        "business_definition_en": str(row.get("business_definition_en") or ""),
+        "business_definition_fr": str(row.get("business_definition_fr") or ""),
+        "edited_by": str(row.get("edited_by") or ""),
+        "edited_at": str(row.get("edited_at") or ""),
+    }
+
+
+def _get_table_business_name_override_write_behind(table_full_name: str) -> dict:
+    """Read published bilingual table friendly-name override from write-behind."""
+    try:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rows = rt.read_merged("table_business_name_overrides", pk_value=table_full_name)
+            if not rows or rows[0].get("status", "published") != "published":
+                return {}
+            return _format_table_business_name_row(rows[0])
+    except Exception as exc:
+        log.warning("Could not fetch write-behind table friendly name for %s: %s", table_full_name, exc)
+    return {}
+
+
+def _get_table_business_name_override_db(table_full_name: str) -> dict:
+    """Read published bilingual table friendly-name override from DuckDB / DB."""
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
@@ -662,18 +695,22 @@ def get_table_business_name_override(table_full_name: str) -> dict:
             rows = cursor.fetchall_as_pandas()
             if rows is None or rows.empty:
                 return {}
-            r = rows.iloc[0]
-            return {
-                "business_name_en":       str(r.get("business_name_en") or ""),
-                "business_name_fr":       str(r.get("business_name_fr") or ""),
-                "business_definition_en": str(r.get("business_definition_en") or ""),
-                "business_definition_fr": str(r.get("business_definition_fr") or ""),
-                "edited_by":              str(r.get("edited_by") or ""),
-                "edited_at":              str(r.get("edited_at") or ""),
-            }
+            return _format_table_business_name_row(rows.iloc[0])
     except Exception as exc:
         log.warning("Could not fetch table friendly name for %s: %s", table_full_name, exc)
     return {}
+
+
+def get_table_business_name_override(table_full_name: str) -> dict:
+    """Return the published bilingual friendly-name override for a table."""
+    if is_demo_mode():
+        entry = st.session_state.get(_DEMO_TBN_KEY, {}).get(table_full_name)
+        if not entry or entry.get("status", "published") != "published":
+            return {}
+        return {k: v for k, v in entry.items() if k != "status"}
+    if write_behind_active():
+        return _get_table_business_name_override_write_behind(table_full_name)
+    return _get_table_business_name_override_db(table_full_name)
 
 
 def _upsert_table_business_name_override_demo(override: TableBusinessNameOverride) -> None:
@@ -965,23 +1002,24 @@ def reject_table_business_name(table_full_name: str) -> None:
     _invalidate_api_cache()
 
 
-def get_table_steward(table_full_name: str) -> str:
-    """Return steward_email: checks local overrides first, then catalog cache."""
-    if is_demo_mode():
-        return "steward@example.com"
-    if write_behind_active():
-        try:
-            rt = get_write_behind_runtime()
-            if rt is not None:
-                rows = rt.read_merged("table_metadata_overrides", pk_value=table_full_name)
-                if rows and rows[0].get("steward_email"):
-                    return str(rows[0]["steward_email"])
-        except Exception as exc:
-            logging.warning("Could not fetch write-behind steward for %s: %s", table_full_name, exc)
+def _get_table_steward_write_behind(table_full_name: str) -> str:
+    """Resolve steward override from write-behind runtime, or empty string."""
+    try:
+        rt = get_write_behind_runtime()
+        if rt is not None:
+            rows = rt.read_merged("table_metadata_overrides", pk_value=table_full_name)
+            if rows and rows[0].get("steward_email"):
+                return str(rows[0]["steward_email"])
+    except Exception as exc:
+        logging.warning("Could not fetch write-behind steward for %s: %s", table_full_name, exc)
+    return ""
+
+
+def _get_table_steward_db(table_full_name: str) -> str:
+    """Resolve steward email from local override table or catalog metadata."""
     try:
         conn = get_db_connection()
         with conn.cursor() as cursor:
-            # Local overrides take precedence (immediately after save_table_metadata)
             if _duckdb_available():
                 cursor.execute(
                     "SELECT steward_email FROM user_data.table_metadata_overrides "
@@ -1005,3 +1043,14 @@ def get_table_steward(table_full_name: str) -> str:
     except Exception as e:
         logging.warning("Could not fetch steward for %s: %s", table_full_name, e)
     return ""
+
+
+def get_table_steward(table_full_name: str) -> str:
+    """Return steward_email: checks local overrides first, then catalog cache."""
+    if is_demo_mode():
+        return "steward@example.com"
+    if write_behind_active():
+        wb_val = _get_table_steward_write_behind(table_full_name)
+        if wb_val:
+            return wb_val
+    return _get_table_steward_db(table_full_name)

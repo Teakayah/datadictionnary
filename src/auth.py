@@ -41,6 +41,8 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from platform_core.config import get_environment
+
 import msal
 import streamlit as st
 from platform_core.auth import (
@@ -75,7 +77,7 @@ def _build_msal_app_factory(**kwargs):
 def get_session_manager() -> RedisMSALSessionManager:
     """Return a ``RedisMSALSessionManager`` scoped to the current Entra config."""
     redis_url = os.getenv("REDIS_URL", "").strip()
-    env = os.getenv("ENVIRONMENT", "development").strip().lower() or "development"
+    env = get_environment()
     key = (
         str(CLIENT_ID or ""),
         str(AUTHORITY or ""),
@@ -224,6 +226,8 @@ def sign_out(*, clear_query_params: bool = True) -> None:
         "dd_col_edit_mode",
         "_editing_enabled_cache",
         "_dd_demo_shared_session",
+        "_dd_portal_theme_synced",
+        "_platform_theme_sync_cookie",
     ):
         st.session_state.pop(key, None)
     if clear_query_params:

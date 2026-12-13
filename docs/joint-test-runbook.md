@@ -35,7 +35,23 @@ cd /Users/nicolasleclerc/github/data-platform-common
 /Users/nicolasleclerc/github/datadictionnary/.venv311/bin/python -m pytest tests/ -q
 ```
 
-- **Coverage:** `WriteBehindStore` + `ReadOnlyDuckDBManager` + `PlatformSyncWorker` (DLQ, concurrent snapshot pruning, `DatabricksSQLWarehouseSink` identifier whitelisting & parameterized SQL), `ThemePreferenceStore`, `AdminAuditStore`, `IdempotencyGuard`, `BrowserAuth` / MSAL PKCE + JWKS validation, `platform_ui` CSS/header/branding helpers, and `charts/platform-app` schema/NetworkPolicy validation.
+- **Coverage:** `WriteBehindStore` + `ReadOnlyDuckDBManager` + `PlatformSyncWorker` (DLQ, concurrent snapshot pruning, `DatabricksSQLWarehouseSink` identifier whitelisting & parameterized SQL), `ThemePreferenceStore`, `AdminAuditStore`, `IdempotencyGuard`, `BrowserAuth` / MSAL PKCE + JWKS validation, `EntraJWTValidator.resolve_entra_groups` + `flush_entra_groups_cache`, `platform_ui` CSS/header/branding helpers, and `charts/platform-app` schema/NetworkPolicy validation.
+
+## 0b. Table Data API Publishing, Entra ID Catalog Permissions & Daily Cache Verification
+
+Run the updated cross-repo unit, contract, and end-to-end integration gates:
+
+```bash
+cd /Users/nicolasleclerc/github/table-data-api
+/Users/nicolasleclerc/github/datadictionnary/.venv311/bin/python -m pytest -q
+/Users/nicolasleclerc/github/datadictionnary/.venv311/bin/python scripts/check_openapi_compat.py
+/Users/nicolasleclerc/github/datadictionnary/.venv311/bin/python scripts/apim_publish_check.py
+
+cd /Users/nicolasleclerc/github/admin-console
+/Users/nicolasleclerc/github/datadictionnary/.venv311/bin/python -m pytest tests/test_cross_app_integration.py -k test_cross_app_catalog_publish_entra_warmup_cache_hit_and_monitor -q
+```
+
+- **Verified 3-app end-to-end flow:** Data Dictionary catalog/SELECT permission lookup (`BROWSE`-only excluded) -> Admin Console dataset publish -> Preflight readiness pass -> Entra ID fail-closed discovery & `403` enforcement -> Daily Blue/Green cache refresh -> Warmed cache `X-Cache: HIT` (zero SQL Warehouse executions) -> `02 Data APIs → Cache & Monitoring` hit-rate & warehouse-offload telemetry.
 
 ---
 
@@ -73,7 +89,7 @@ docker compose -f compose.full-platform.yml exec -T dd-api python scripts/check_
 
 ### Staging and production release
 
-1. **Publish and verify the release sources.** Publish the matching shared workflow ref and application branches. Set `PLATFORM_COMMON_TOKEN` and `PORTAL_READ_TOKEN` for private checkouts and `GHCR_TOKEN` for the configured release image repositories. Run the per-repo CI, the joint deployment workflow, and the reusable CD build and scan jobs. Record every application image digest. Portal and Dictionary's release verification workflow accepts digests for the exact pair. Table Data API and Admin Console have their own releases.
+1. **Publish and verify the release sources.** Publish the matching shared workflow ref and application branches. Set the repository Actions variable `PLATFORM_COMMON_REF` to the same published Shared Platform commit SHA for Dictionary, Portal, Admin Console, and Table Data API. The joint verification workflow also accepts an explicit shared revision and separate companion revisions for testing the release sources together. Set `PLATFORM_COMMON_TOKEN` and `PORTAL_READ_TOKEN` for private checkouts and `GHCR_TOKEN` for the configured release image repositories. Run the per-repo CI, the joint deployment workflow, and the reusable CD build and scan jobs. Record every application image digest. Portal and Dictionary's release verification workflow accepts digests for the exact pair. Table Data API and Admin Console have their own releases.
 2. **Supply site values.** Use reviewed Helm overrides for DNS, TLS, network policies, workload identities, storage class, and Secret references. A deploy run in Portal and Dictionary requires `HELM_SITE_VALUES_B64` for the cluster-specific overrides and `KUBE_CONFIG` for cluster access. Use [a maintained Gateway or Ingress controller](https://kubernetes.io/blog/2026/01/29/ingress-nginx-statement/). Disable the built-in Ingress resources if you provide routes separately and permit the gateway namespace and required backend ports in NetworkPolicy. Verify Streamlit WebSocket routing and affinity, HTTPS callbacks on each app's own origin, and private access to administrative routes.
 3. **Provision the backing services.** Use durable Redis over TLS with authentication, a no-eviction policy, and backup and recovery. Scope access per application in staging and production. Use a read-write-many snapshot volume for each application that uses replicas. Create each application's durable tables in its own warehouse schema using its `sql/create-sync-tables.sql`. Portal requires `warehouseSync` values for the hostname, HTTP path, catalog, schema and Secret reference. Dictionary requires `WAREHOUSE_SYNC_CATALOG`, `WAREHOUSE_SYNC_SCHEMA` and the Databricks connection secret referenced by the chart. Run the Dictionary metadata sync before testing readiness. Portal requires a real Dictionary HTTPS origin and the delegated `Dictionary.Access` scope in `PLATFORM_AUTH_DICTIONARY_SCOPE`.
 4. **Verify the cutover and recovery.** Before moving an existing installation, put writers in maintenance mode, back up the warehouse, snapshots, Redis, and previous pending jobs. Reconcile records in the old shared stream and overlays against the source application and warehouse before retiring the old keys. Validate authorized and denied personas across search, schema health, previews, and data access. In staging, demonstrate two replicas sharing writes, restore from a tested snapshot, and run install, upgrade and rollback while confirming a test pin and audit event survive. Verify the 2,400-table demo startup on the Windows host.
@@ -268,6 +284,11 @@ delegated_scopes:
 - Approve machine callers in the API workload registry and grant the app-only `TableData.Workload.Read` role. Configure `DATABRICKS_WORKLOAD_CLIENT_IDS` as a JSON object mapping each Entra service principal object ID to its Databricks service principal client ID. For each mapping, Databricks federation policy must match the Entra issuer, API audience, and that workload's subject. Confirm `idtyp=app` on the Entra workload token. Give each Databricks principal only its required warehouse and Unity Catalog privileges. Live async exports remain gated pending delegated execution and current-grant revalidation at download.
 
 Verify the pilot in a fresh browser. Sign in to Portal, open a protected Dictionary table and confirm the link survives the callback without a second credential prompt. Sign in to Console as a staging operator, run one allowed action and confirm its actor and correlation ID downstream, then verify a production action is denied. Finally, query the same table as a delegated user and two mapped workloads with different Unity Catalog permissions. Verify that each receives its own rows and masks and that an unmapped or revoked workload is denied. The synthetic demo continues to use Portal's one-click personas. Only the admin persona carries into Admin Console.
+
+## 8. Discovery-to-API Self-Service & Curated Consumer API v1.1 Verification
+
+- Configure `TABLE_DATA_API_URL` in `datadictionnary` and `dataportal` to verify Entra-filtered **API Available** badges, snippet drawers (`/schema`, `/query`, `/records/{id}`, `/aggregate`), and **Request API Publication** (`POST /api/v1/tables/publication-requests`) creating a `pending` draft policy reviewed and tested with Admin Console's `LIMIT 5` **Try Query** sandbox.
+- Configure `PERMISSION_SYNC_INTERVAL_SECONDS` (default `3600`s) on `table-data-api` workers to enable automated background schema drift checks and Entra ID group synchronization.
 
 Synthetic/in-process verification is complete across all 5 repositories. The following items require live Azure/Databricks infrastructure during staging acceptance:
 

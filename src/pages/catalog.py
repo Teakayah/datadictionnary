@@ -9,6 +9,7 @@ import html as _html
 from src.i18n import t
 from src.ui.cards._shared import _dq_grade, _render_empty_state
 from src.db.queries import get_catalog_browser_tables
+from src.services.table_api_client import fetch_authorized_published_apis, get_caller_table_api_token
 
 def render_catalog_browser(groups: tuple[str, ...]) -> None:
     """Renders the catalog browser UI.
@@ -55,6 +56,7 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
             _schemas_by_cat[c].add(s)
 
         # Simple Tree Implementation using Streamlit expanders
+        published_apis = fetch_authorized_published_apis(bearer_token=get_caller_table_api_token())
         for cat in catalogs:
             with st.expander(f"{cat}", expanded=False):
                 schemas = sorted(_schemas_by_cat.get(cat, set()))
@@ -73,11 +75,17 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
                         with t_cols[i % 3]:
                             full_n = f"{cat}.{sch}.{tbl}"
                             _grade, _gcls = _dq_grade(_global_dq.get((cat, sch, tbl), ""))
+                            api_pill = (
+                                f'<span class="dd-dq-badge dd-dq-a" style="margin-left:auto;" title="{_html.escape(t("api_ux.available_badge"))}">API</span>'
+                                if full_n in published_apis
+                                else ""
+                            )
                             # Show grade badge above the button via markdown, then the clickable button
                             st.html(
                                 f'<div style="display:flex;align-items:center;gap:6px;margin-bottom:2px;">'
                                 f'<span class="dd-dq-badge {_html.escape(_gcls)}" title="{_html.escape(t("catalog.completeness_grade", grade=_grade))}">{_html.escape(_grade)}</span>'
                                 f'<span style="font-family:var(--font-mono);font-size:12px;color:var(--ink-60);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{_html.escape(tbl)}</span>'
+                                f'{api_pill}'
                                 f'</div>'
                             )
                             if st.button(f"{tbl}", key=f"tree_{full_n}", help=t("catalog.tree_help"), use_container_width=True):

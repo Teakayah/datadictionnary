@@ -25,6 +25,7 @@ from platform_ui.chrome import (
     MS_LOGO_SVG as MS_LOGO_SVG,
     build_brand_logo_html,
     build_header_observer_js,
+    format_brand_title,
 )
 from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.i18n import t, set_locale, get_current_locale
@@ -93,6 +94,8 @@ def _handle_sign_out() -> None:
     if session:
         revoke_demo_session(session, os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip())
         st.session_state["_dd_demo_signed_out"] = session
+    for key in ("_dd_portal_theme_synced", "_platform_theme_explicit", "_platform_theme_sync_cookie"):
+        st.session_state.pop(key, None)
     sign_out()
 
 
@@ -114,15 +117,27 @@ def _render_proxy_buttons(tabs: list[str], show_sign_out: bool = False) -> None:
             st.button("ACTION_SIGNOUT", key="nav_sign_out", on_click=_handle_sign_out)
 
 
-def _inject_wiring_js(tabs: list[str], theme_mode: str = "system") -> None:
+def _inject_wiring_js(
+    tabs: list[str],
+    theme_mode: str = "system",
+    *,
+    locale: str = "en",
+    page_title: str | None = None,
+    persist_cookie: bool = True,
+) -> None:
     tab_map = {tid: t(f"nav.{tid}") for tid in tabs}
     tab_map_js = _json.dumps(tab_map).replace("</", "<\\/")
     nav_labels_js = _json.dumps(list(tab_map.values())).replace("</", "<\\/")
-    observer_js = build_header_observer_js(theme_mode)
+    observer_js = build_header_observer_js(
+        theme_mode,
+        locale=locale,
+        page_title=page_title,
+        persist_cookie=persist_cookie,
+    )
+    st.html(observer_js, unsafe_allow_javascript=True)
 
     components.html(f"""
     <div style="display:none;">
-    {observer_js}
     <script>
     (function() {{
         const parentWin = window.parent || window;
@@ -166,6 +181,7 @@ def _inject_wiring_js(tabs: list[str], theme_mode: str = "system") -> None:
                 link.addEventListener('click', function(e) {{
                     e.preventDefault();
                     const mode = this.getAttribute('data-theme-mode').toUpperCase();
+                    parentDoc.cookie = "platform_theme_mode=" + mode.toLowerCase() + "; path=/; SameSite=Lax; max-age=31536000";
                     const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
                     const btn = currentBtns.find(b => b.textContent.trim() === 'THEME_' + mode);
                     if (btn) btn.click();
@@ -238,13 +254,14 @@ def render_header(
     logo_html = _build_brand_logo_html(profile, locale)
     company_name = str(profile.get("company_name") or "").strip()
     brand_title_attr = f' title="{_html.escape(company_name)}"' if company_name else ""
+    app_title = format_brand_title(t("common.app_title"), profile)
 
     st.html(f'''
 <div class="dd-header" lang="{locale}" data-theme="{theme_mode}">
   <div class="dd-header-inner">
     <a href="#" data-tab="search" class="dd-logo-link"{logo_aria}{brand_title_attr}>
       {logo_html}
-      <span class="dd-logo-text">{t("common.app_title")}</span>
+      <span class="dd-logo-text">{_html.escape(app_title)}</span>
       <span class="dd-pill">{t("common.beta")}</span>
     </a>
     <nav class="dd-nav" role="navigation" aria-label="{aria_nav}">
@@ -270,7 +287,22 @@ def render_header(
         tabs.append("admin")
 
     _render_proxy_buttons(tabs, show_sign_out=bool(user_name))
-    _inject_wiring_js(tabs, theme_mode=theme_mode)
+    try:
+        should_persist_cookie = bool(
+            st.session_state.get("_platform_theme_explicit")
+            or st.session_state.get("_platform_theme_sync_cookie")
+        )
+    except Exception:
+        should_persist_cookie = False
+    nav_tab_label = t(f"nav.{active_tab}") if active_tab else ""
+    full_page_title = f"{nav_tab_label} — {app_title}" if nav_tab_label else app_title
+    _inject_wiring_js(
+        tabs,
+        theme_mode=theme_mode,
+        locale=locale,
+        page_title=full_page_title,
+        persist_cookie=should_persist_cookie,
+    )
 
 
 def render_footer() -> None:

@@ -58,6 +58,20 @@ class SearchResult(BaseModel):
     dq_score: Optional[str] = None
 
 
+class DatasetSearchResult(SearchResult):
+    """A dataset with its strongest matching field and its own description."""
+    table_description: Optional[str] = None
+    business_name_en: Optional[str] = None
+    business_name_fr: Optional[str] = None
+    business_definition_en: Optional[str] = None
+    business_definition_fr: Optional[str] = None
+
+
+class DatasetSearchPage(BaseModel):
+    results: list[DatasetSearchResult]
+    total_count: int
+
+
 class LineageEdge(BaseModel):
     """A directional edge representing data lineage between two entities."""
     table_full_name: str

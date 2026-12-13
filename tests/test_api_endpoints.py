@@ -18,6 +18,7 @@ Coverage:
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 import pandas as pd
@@ -106,6 +107,8 @@ def _no_cache():
         stack.enter_context(patch("src.api.routers.tables.redis_cache.set", AsyncMock()))
         stack.enter_context(patch("src.api.routers.search.redis_cache.get", AsyncMock(return_value=None)))
         stack.enter_context(patch("src.api.routers.search.redis_cache.set", AsyncMock()))
+        stack.enter_context(patch("src.api.routers.search.redis_cache.get_ranked_page", AsyncMock(return_value=None)))
+        stack.enter_context(patch("src.api.routers.search.redis_cache.set_ranked_rows", AsyncMock()))
         stack.enter_context(patch("src.api.routers.lineage.redis_cache.get", AsyncMock(return_value=None)))
         stack.enter_context(patch("src.api.routers.lineage.redis_cache.set", AsyncMock()))
         yield
@@ -158,6 +161,7 @@ def test_write_behind_readiness_waits_for_catalog_and_user_data(client, monkeypa
 def test_search_requires_auth(client_no_auth):
     resp = client_no_auth.get("/api/v1/search?q=orders")
     assert resp.status_code == 401
+    assert client_no_auth.get("/api/v1/search/datasets?q=orders").status_code == 401
 
 
 def test_search_requires_q_param(client):
@@ -193,6 +197,123 @@ def test_search_passes_query_to_db(client):
     mock_q.assert_called_once()
     args, _ = mock_q.call_args
     assert args[0] == "revenue"
+
+
+def test_search_does_not_cache_an_unavailable_catalog_as_empty_results(client):
+    with patch("src.db.queries._duckdb_available", return_value=True), patch(
+        "src.db.duckdb_adapter._get_shared_duckdb_connection", return_value=None
+    ), patch(
+        "src.api.routers.search.redis_cache.get", AsyncMock(return_value=None)
+    ), patch(
+        "src.api.routers.search.redis_cache.set", AsyncMock()
+    ) as cache:
+        response = client.get("/api/v1/search?q=encumbrances")
+
+    assert response.status_code == 503
+    cache.assert_not_called()
+
+
+def test_dataset_search_ranks_unique_authorized_tables_before_pagination(client, monkeypatch):
+    import duckdb
+
+    from src.db.duckdb_adapter import _to_duckdb_sql
+    from src.db.queries import find_datasets
+
+    monkeypatch.setenv("DEMO_DATA", "false")
+    monkeypatch.setenv("ENABLE_SEMANTIC_SEARCH", "false")
+    with duckdb.connect() as db:
+        db.execute("""
+            ATTACH ':memory:' AS data_governance;
+            ATTACH ':memory:' AS user_data;
+            CREATE SCHEMA data_governance.dictionary_cache;
+            CREATE TABLE data_governance.dictionary_cache.tables_metadata AS
+            SELECT 'cat.fin.' || name AS full_name, 'cat' AS catalog_name, 'fin' AS schema_name,
+                   name AS table_name, 'Definition' AS comment,
+                   NULL::VARCHAR AS business_name_en, business_name AS business_name_fr,
+                   NULL::VARCHAR AS business_definition_en, NULL::VARCHAR AS business_definition_fr
+            FROM (VALUES ('encumbrances', 'Engagements'), ('encumbrances_summary', NULL),
+                         ('spending', NULL), ('hidden', 'Engagements')) AS t(name, business_name);
+            CREATE TABLE data_governance.dictionary_cache.permissions_cache AS
+            SELECT full_name AS table_full_name,
+                   CASE WHEN table_name = 'hidden' THEN 'g2' ELSE 'SELECT_ALL_USERS' END AS principal
+            FROM data_governance.dictionary_cache.tables_metadata;
+            CREATE TABLE data_governance.dictionary_cache.data_quality_cache (table_full_name VARCHAR, dq_score VARCHAR);
+            CREATE TABLE data_governance.dictionary_cache.columns_metadata AS
+            SELECT 'cat.fin.spending' AS table_full_name, 'encumbrances_' || i AS column_name, 'Amount' AS comment
+            FROM range(550) AS n(i)
+            UNION ALL SELECT 'cat.fin.hidden', 'encumbrances', 'Restricted';
+            CREATE TABLE user_data.business_name_overrides
+                (table_full_name VARCHAR, column_name VARCHAR, business_name VARCHAR, definition VARCHAR, status VARCHAR);
+            CREATE TABLE user_data.table_metadata_overrides (table_full_name VARCHAR, description VARCHAR);
+        """)
+
+        def execute(sql, params=None, *, cache=True):
+            return db.cursor().execute(*_to_duckdb_sql(sql, params or {})).fetchdf()
+
+        monkeypatch.setattr("src.db.queries._duckdb_available", lambda: True)
+        monkeypatch.setattr("src.db.queries._base_run_query", execute)
+        monkeypatch.setattr("src.db.queries.get_glossary_terms", lambda: pd.DataFrame())
+        with _no_cache():
+            params = {"q": " Encumbrances ", "limit": 2}
+            first = client.get("/api/v1/search/datasets", params=params)
+            second = client.get("/api/v1/search/datasets", params={**params, "offset": 2})
+            exact = client.get("/api/v1/search/datasets", params={"q": "cat.fin.encumbrances", "limit": 1})
+            french = client.get("/api/v1/search/datasets", params={"q": "ENGAGEMENTS"})
+            literal = client.get("/api/v1/search/datasets", params={"q": "%"})
+        ui = find_datasets("encumbrances", ())
+
+    assert first.status_code == second.status_code == exact.status_code == french.status_code == literal.status_code == 200
+    assert first.json()["total_count"] == second.json()["total_count"] == 3
+    hits = first.json()["results"] + second.json()["results"]
+    assert [row["full_name"] for row in hits] == ui["full_name"].tolist() == [
+        "cat.fin.encumbrances", "cat.fin.encumbrances_summary", "cat.fin.spending",
+    ]
+    assert hits[2]["match_type"] == "Column"
+    assert exact.json()["results"][0]["full_name"] == "cat.fin.encumbrances"
+    assert [row["full_name"] for row in french.json()["results"]] == ["cat.fin.encumbrances"]
+    assert literal.json() == {"results": [], "total_count": 0}
+
+
+def test_dataset_search_reuses_ranking_across_pages_without_sharing_permissions(client):
+    from src.api.routers import search
+
+    rankings = {}
+
+    async def get_page(key, offset, limit):
+        if key in rankings:
+            rows = rankings[key]
+            return {"total_count": len(rows), "results": rows[offset:offset + limit]}
+        return None
+
+    async def save_rows(key, rows):
+        rankings[key] = rows
+
+    def rank(query, groups):
+        if groups != ("group-a",):
+            return pd.DataFrame()
+        order = FAKE_SEARCH_RESULTS[0]
+        return pd.DataFrame([order, {**order, "full_name": "cat.schema.items"}])
+
+    with (
+        patch.object(search.redis_cache, "get", AsyncMock(return_value=None)),
+        patch.object(search.redis_cache, "set", AsyncMock()),
+        patch.object(search.redis_cache, "get_cache_epoch", AsyncMock(return_value="7")),
+        patch.object(search.redis_cache, "get_ranked_page", side_effect=get_page),
+        patch.object(search.redis_cache, "set_ranked_rows", side_effect=save_rows),
+        patch.object(search, "find_datasets", side_effect=rank) as find,
+    ):
+        params = {"q": "Orders", "limit": 1}
+        first = client.get("/api/v1/search/datasets", params=params)
+        second = client.get("/api/v1/search/datasets", params={**params, "offset": 1})
+        find.assert_called_once()
+        app.dependency_overrides[get_current_user] = lambda: replace(FAKE_USER, groups=["group-b"])
+        other = client.get("/api/v1/search/datasets", params=params)
+
+    assert [first.status_code, second.status_code, other.status_code] == [200, 200, 200]
+    assert first.json()["results"][0]["full_name"] == "cat.schema.orders"
+    assert second.json()["results"][0]["full_name"] == "cat.schema.items"
+    assert first.json()["total_count"] == second.json()["total_count"] == 2
+    assert other.json() == {"total_count": 0, "results": []}
 
 
 # ── Lineage ───────────────────────────────────────────────────────────────────

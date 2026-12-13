@@ -93,6 +93,8 @@ services:
         condition: service_completed_successfully
       dd-redis:
         condition: service_healthy
+      dd-sync-worker:
+        condition: service_healthy
 
   dd-sync-worker:
     image: joint-demo-dictionary:local
@@ -233,8 +235,7 @@ services:
       WRITE_BEHIND_ENABLED: "true"
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       PORTAL_BASE_URL: http://dd-portal:8000
-      TABLE_DATA_API_URL: http://table-data-api:8000
-      ENABLE_LIVE_DATA_PREVIEW: "false"
+      DEMO_PREVIEW_CATALOG_PATH: /catalog/joint-catalog.duckdb
       AIRGAPPED_MODE: "false"
       DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
       DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL: http://localhost:8000

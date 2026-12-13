@@ -56,6 +56,20 @@ def main():
         portal_tables = {row["full_name"] for row in bootstrap["tables"]}
         dictionary_tables = {row["full_name"] for row in fetch(f"{dictionary}/tables", token)}
         assert portal_tables == dictionary_tables, persona
+        seen_search_ids: set[str] = set()
+        for offset in (0, 25):
+            query = "Research_Org"
+            portal_params = urlencode({"q": query, "dataset_offset": offset, "dataset_limit": 25})
+            dictionary_params = urlencode({"q": query, "offset": offset, "limit": 25})
+            portal_search = fetch(f"{portal}/portal/search?{portal_params}", token)
+            dictionary_search = fetch(f"{dictionary}/search/datasets?{dictionary_params}", token)
+            expected_names = [result["full_name"] for result in dictionary_search["results"]]
+            assert portal_search["dictionary_catalog_available"], persona
+            assert portal_search["dataset_total_count"] == dictionary_search["total_count"] == len(dictionary_tables), persona
+            assert [result["full_name"] for result in portal_search["tables"]] == expected_names, persona
+            assert len(expected_names) == len(set(expected_names)) == 25 and set(expected_names) <= dictionary_tables
+            assert seen_search_ids.isdisjoint(expected_names), persona
+            seen_search_ids.update(expected_names)
         if persona in ("finance", "admin"):
             pinned_tables = [
                 item["asset_id"]
@@ -120,7 +134,7 @@ def main():
     fetch(f"{portal}/portal/tables/{path}", finance_token, expected_status=404)
     fetch(f"{dictionary}/tables/{path}", finance_token, expected_status=404)
     fetch(f"{dictionary}/tables", "mock-unknown", expected_status=401)
-    print("All five personas have matching catalog access. Search, details, and denied access passed.")
+    print("All five personas have matching catalog access and ordered dataset pages. Search, details, and denied access passed.")
 
 
 if __name__ == "__main__":

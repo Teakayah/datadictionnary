@@ -230,6 +230,13 @@ See [`.env.example`](.env.example) for the full reference. Key variables:
 | `ADMIN_GROUPS` | no | Comma-separated Entra group names for admin access |
 | `ENABLE_MOCK_AUTH` | dev only | Skip Entra ID (requires `ENVIRONMENT=development`) |
 | `DEMO_DATA` | dev only | Run fully offline with fixture data |
+| `TABLE_DATA_API_URL` | no | Optional Table Data API base URL enabling Discovery-to-API badges & requests |
+
+---
+
+## Optional Discovery-to-API Self-Service (`TABLE_DATA_API_URL`)
+
+When `TABLE_DATA_API_URL` is set, [src/services/table_api_client.py](src/services/table_api_client.py) delegates to `platform_core.table_api_client` with a 60 s in-memory TTL cache keyed by `(base_url, sha256(bearer_token))` and forwards the signed-in caller's Entra bearer token (`get_caller_table_api_token()`). **Catalog** ([src/pages/catalog.py](src/pages/catalog.py)) and **Search** ([src/pages/search.py](src/pages/search.py)) surface **API** / **API Available** badges and `curl`/`Python`/`/schema` snippets for approved datasets matching the caller's Entra groups, and offer **Request API Publication** (`POST /api/v1/tables/publication-requests`) on unpublished tables where the caller holds explicit `SELECT`-level grants (`BROWSE`-only grants are excluded).
 
 ---
 
@@ -245,11 +252,12 @@ src/
   mcp_server/server.py   FastMCP tools
   cache/redis_cache.py   Async Redis wrapper with graceful degradation
   db/                    DuckDB query layer (Streamlit)
+  services/              Optional Table Data API discovery client (delegates to platform_core.table_api_client)
   ui/                    Streamlit UI components
   sync/                  Sidecar daemon + push queue
 charts/data-dictionary/  Helm v3 wrapper chart over platform-app (Chart.yaml, values*.yaml, values.schema.json)
 requirements-extras.txt  Optional load/synthetic-data/report tools (locust, faker, python-pptx)
-tests/                   ~1,380+ unit + integration tests
+tests/                   1,400+ unit, UI, security, and integration tests
 docs/
   adr/                   Architecture decision records (001–007)
   api/                   API reference

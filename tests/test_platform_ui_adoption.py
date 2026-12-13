@@ -204,3 +204,67 @@ def test_ast_scan_no_forbidden_imports_in_src_and_app():
         if is_ui_owned:
             bad_ui = imported_modules & forbidden_ui_deps
             assert not bad_ui, f"Forbidden UI import(s) {bad_ui} found in {path}"
+
+
+def test_demo_theme_handoff_helpers_and_sync(monkeypatch):
+    import streamlit as st
+    from src.demo import handoff
+    from src.ui.css import set_theme_mode
+
+    secret = "s" * 48
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
+    monkeypatch.setenv("DD_DEMO_HANDOFF_SECRET", secret)
+
+    session_id = "demo-session-" + ("A" * 43)
+    code = "C" * 43
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    calls: list[tuple[str, dict]] = []
+
+    def _fake_post(url: str, json=None, headers=None, timeout=None, trust_env=None):
+        calls.append((url, json or {}))
+        if url.endswith("/demo-handoff/redeem"):
+            return _FakeResp({
+                "persona": "finance",
+                "table": "research_org.finance.encumbrances",
+                "session": session_id,
+                "theme_mode": "dark",
+            })
+        if url.endswith("/demo-session"):
+            return _FakeResp({"persona": "finance", "theme_mode": "light"})
+        if url.endswith("/demo-session/theme"):
+            return _FakeResp({"theme_mode": (json or {}).get("theme_mode")})
+        return _FakeResp({})
+
+    monkeypatch.setattr(handoff.httpx, "post", _fake_post)
+
+    assert handoff.redeem_demo_handoff(code, "http://portal:8000") == (
+        "finance",
+        "research_org.finance.encumbrances",
+        session_id,
+    )
+    assert handoff.pop_demo_session_theme(session_id) == "dark"
+    assert handoff.pop_demo_session_theme(session_id) is None
+
+    assert handoff.resolve_demo_session(session_id, "http://portal:8000") == "finance"
+    assert handoff.pop_demo_session_theme(session_id) == "light"
+
+    fake_session = {"_dd_demo_shared_session": session_id}
+    fake_qp: dict[str, str] = {}
+    monkeypatch.setattr(st, "session_state", fake_session)
+    monkeypatch.setattr(st, "query_params", fake_qp)
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_URL", "http://portal:8000")
+
+    set_theme_mode("dark")
+    assert fake_session["theme_mode"] == "dark"
+    assert any(u.endswith("/demo-session/theme") and p == {"session": session_id, "theme_mode": "dark"} for u, p in calls)

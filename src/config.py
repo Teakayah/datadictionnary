@@ -119,3 +119,11 @@ BUSINESS_NAMES_COL_DEF_FR    = os.getenv("BUSINESS_NAMES_COL_DEF_FR", "field_def
 def is_demo_mode() -> bool:
     """Return True if demo mode is enabled via environment variable."""
     return os.getenv("DEMO_DATA", "false").lower() == "true"
+
+
+def get_demo_preview_catalog_path() -> str:
+    from platform_core.config import is_mock_auth_enabled
+
+    if not is_mock_auth_enabled():
+        return ""
+    return os.getenv("DEMO_PREVIEW_CATALOG_PATH", "").strip()
