@@ -30,6 +30,7 @@ from platform_ui.chrome import (
 from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.i18n import t, set_locale, get_current_locale
 from src.ui.css import (
+    THEME_SELECTOR_MODES,
     VALID_THEME_MODES,
     get_active_brand_profile,
     get_theme_mode,
@@ -65,10 +66,11 @@ def _build_lang_toggle(locale: str) -> str:
 
 def _build_theme_toggle(theme_mode: str) -> str:
     aria_theme = _html.escape(t("nav.aria_theme_selector"))
+    active_mode = theme_mode if theme_mode in THEME_SELECTOR_MODES else "light"
     parts = []
-    for idx, mode in enumerate(VALID_THEME_MODES):
-        active_cls = "dd-lang-active dd-theme-active" if theme_mode == mode else ""
-        aria_pressed = "true" if theme_mode == mode else "false"
+    for idx, mode in enumerate(THEME_SELECTOR_MODES):
+        active_cls = "dd-lang-active dd-theme-active" if active_mode == mode else ""
+        aria_pressed = "true" if active_mode == mode else "false"
         label = _html.escape(t(f"theme.{mode}"))
         title = _html.escape(t("theme.switch_to", mode=t(f"theme.{mode}")))
         if idx > 0:
@@ -111,7 +113,7 @@ def _render_proxy_buttons(tabs: list[str], show_sign_out: bool = False) -> None:
         # on_click fires before rerun so render_header() picks up the new locale/theme.
         st.button("LOCALE_EN", key="lang_btn_en", on_click=set_locale, args=("en",))
         st.button("LOCALE_FR", key="lang_btn_fr", on_click=set_locale, args=("fr",))
-        for mode in VALID_THEME_MODES:
+        for mode in THEME_SELECTOR_MODES:
             st.button(f"THEME_{mode.upper()}", key=f"theme_btn_{mode}", on_click=set_theme_mode, args=(mode,))
         if show_sign_out:
             st.button("ACTION_SIGNOUT", key="nav_sign_out", on_click=_handle_sign_out)
@@ -119,7 +121,7 @@ def _render_proxy_buttons(tabs: list[str], show_sign_out: bool = False) -> None:
 
 def _inject_wiring_js(
     tabs: list[str],
-    theme_mode: str = "system",
+    theme_mode: str = "light",
     *,
     locale: str = "en",
     page_title: str | None = None,
@@ -127,7 +129,6 @@ def _inject_wiring_js(
 ) -> None:
     tab_map = {tid: t(f"nav.{tid}") for tid in tabs}
     tab_map_js = _json.dumps(tab_map).replace("</", "<\\/")
-    nav_labels_js = _json.dumps(list(tab_map.values())).replace("</", "<\\/")
     observer_js = build_header_observer_js(
         theme_mode,
         locale=locale,
@@ -142,86 +143,71 @@ def _inject_wiring_js(
     (function() {{
         const parentWin = window.parent || window;
         const parentDoc = parentWin.document;
-        const NAV_LABELS = {nav_labels_js};
-        const TAB_MAP = {tab_map_js};
-        const iframeId = Math.random().toString(36);
+        parentWin.__ddHeaderTabMap = {tab_map_js};
 
-        function wire() {{
-            // 1. Wire Navigation
-            parentDoc.querySelectorAll('a.dd-nav-tab[data-tab], a.dd-logo-link[data-tab]').forEach(link => {{
-                if (link._wired === iframeId) return;
-                link._wired = iframeId;
-                link.addEventListener('click', function(e) {{
+        try {{
+            const curParams = new URLSearchParams(parentWin.location.search);
+            if (curParams.has('demo_handoff')) {{
+                curParams.delete('demo_handoff');
+                const cleanQuery = curParams.toString();
+                const cleanUrl = parentWin.location.pathname + (cleanQuery ? '?' + cleanQuery : '') + (parentWin.location.hash || '');
+                parentWin.history.replaceState(null, '', cleanUrl);
+            }}
+        }} catch (e) {{}}
+
+        if (!parentWin.__ddHeaderDelegatedClick) {{
+            parentWin.__ddHeaderDelegatedClick = function(e) {{
+                const rawTarget = e.target;
+                const el = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget ? rawTarget.parentElement : null);
+                if (!el || typeof el.closest !== 'function') return;
+
+                const navLink = el.closest('a.dd-nav-tab[data-tab], a.dd-logo-link[data-tab]');
+                if (navLink) {{
                     e.preventDefault();
-                    const tabId = this.getAttribute('data-tab');
-                    const localizedLabel = TAB_MAP[tabId];
-                    const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
-                    const btn = currentBtns.find(b => b.textContent.trim() === localizedLabel);
-                    if (btn) btn.click();
-                }});
-            }});
+                    const tabId = navLink.getAttribute('data-tab');
+                    const tabMap = parentWin.__ddHeaderTabMap || {{}};
+                    const localizedLabel = tabMap[tabId];
+                    if (localizedLabel) {{
+                        const btn = Array.from(parentDoc.querySelectorAll('button')).find(b => b.textContent.trim() === localizedLabel);
+                        if (btn) btn.click();
+                    }}
+                    return;
+                }}
 
-            // 2. Wire Language
-            parentDoc.querySelectorAll('a.dd-lang-opt[data-lang]').forEach(link => {{
-                if (link._wired === iframeId) return;
-                link._wired = iframeId;
-                link.addEventListener('click', function(e) {{
+                const langLink = el.closest('a.dd-lang-opt[data-lang]');
+                if (langLink) {{
                     e.preventDefault();
-                    const lang = this.getAttribute('data-lang').toUpperCase();
-                    const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
-                    const btn = currentBtns.find(b => b.textContent.trim() === 'LOCALE_' + lang);
-                    if (btn) btn.click();
-                }});
-            }});
+                    const lang = (langLink.getAttribute('data-lang') || '').toUpperCase();
+                    if (lang) {{
+                        const btn = Array.from(parentDoc.querySelectorAll('button')).find(b => b.textContent.trim() === 'LOCALE_' + lang);
+                        if (btn) btn.click();
+                    }}
+                    return;
+                }}
 
-            // 3. Wire Theme Mode
-            parentDoc.querySelectorAll('a.dd-theme-opt[data-theme-mode]').forEach(link => {{
-                if (link._wired === iframeId) return;
-                link._wired = iframeId;
-                link.addEventListener('click', function(e) {{
+                const themeLink = el.closest('a.dd-theme-opt[data-theme-mode]');
+                if (themeLink) {{
                     e.preventDefault();
-                    const mode = this.getAttribute('data-theme-mode').toUpperCase();
-                    parentDoc.cookie = "platform_theme_mode=" + mode.toLowerCase() + "; path=/; SameSite=Lax; max-age=31536000";
-                    const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
-                    const btn = currentBtns.find(b => b.textContent.trim() === 'THEME_' + mode);
-                    if (btn) btn.click();
-                }});
-            }});
+                    const mode = (themeLink.getAttribute('data-theme-mode') || '').toUpperCase();
+                    if (mode) {{
+                        const normMode = mode.toLowerCase();
+                        parentDoc.cookie = "platform_theme_mode=" + normMode + "; path=/; SameSite=Lax; max-age=31536000";
+                        try {{ if (parentWin && parentWin.localStorage) parentWin.localStorage.setItem("platform_theme_mode", normMode); }} catch (err) {{}}
+                        if (parentDoc.documentElement) parentDoc.documentElement.setAttribute("data-theme", normMode);
+                        const btn = Array.from(parentDoc.querySelectorAll('button')).find(b => b.textContent.trim() === 'THEME_' + mode);
+                        if (btn) btn.click();
+                    }}
+                    return;
+                }}
 
-            // 4. Wire Sign out
-            parentDoc.querySelectorAll('a.dd-nav-signout[data-action="signout"]').forEach(link => {{
-                if (link._wired === iframeId) return;
-                link._wired = iframeId;
-                link.addEventListener('click', function(e) {{
+                const signoutLink = el.closest('a.dd-nav-signout[data-action="signout"]');
+                if (signoutLink) {{
                     e.preventDefault();
-                    const currentBtns = Array.from(parentDoc.querySelectorAll('button'));
-                    const btn = currentBtns.find(b => b.textContent.trim() === 'ACTION_SIGNOUT');
+                    const btn = Array.from(parentDoc.querySelectorAll('button')).find(b => b.textContent.trim() === 'ACTION_SIGNOUT');
                     if (btn) btn.click();
-                }});
-            }});
-        }}
-
-        // Initial wire
-        setTimeout(wire, 150);
-
-        // Guard MutationObserver registration across Streamlit reruns (coalesced via rAF)
-        parentWin.__ddHeaderWire = wire;
-        if (!window.__ddHeaderObserver && !parentWin.__ddHeaderObserver) {{
-            let __ddWirePending = false;
-            const scheduleWire = () => {{
-                if (__ddWirePending) return;
-                __ddWirePending = true;
-                const raf = parentWin.requestAnimationFrame || window.requestAnimationFrame;
-                if (typeof raf === 'function') {{
-                    raf(() => {{ __ddWirePending = false; if (parentWin.__ddHeaderWire) parentWin.__ddHeaderWire(); }});
-                }} else {{
-                    setTimeout(() => {{ __ddWirePending = false; if (parentWin.__ddHeaderWire) parentWin.__ddHeaderWire(); }}, 50);
                 }}
             }};
-            const observer = new parentWin.MutationObserver(scheduleWire);
-            observer.observe(parentDoc.body, {{childList: true, subtree: true}});
-            window.__ddHeaderObserver = observer;
-            parentWin.__ddHeaderObserver = observer;
+            parentDoc.addEventListener('click', parentWin.__ddHeaderDelegatedClick);
         }}
     }})();
     </script>

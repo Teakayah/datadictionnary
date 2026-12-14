@@ -142,6 +142,78 @@ def test_invalid_demo_handoff_clears_old_session(monkeypatch):
     assert "demo_handoff" not in app.query_params
 
 
+def test_spent_demo_handoff_preserves_valid_portal_cookie_session(monkeypatch):
+    import streamlit as st
+
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_URL", "http://dd-portal:8000")
+    monkeypatch.setattr("src.demo.handoff.redeem_demo_handoff", lambda code, url: None)
+    monkeypatch.setattr("src.demo.handoff.resolve_demo_session", lambda sess, url: "finance")
+    session_id = "demo-session-" + ("c" * 43)
+    monkeypatch.setattr(type(st.context), "cookies", property(lambda _self: {"dd_portal_session": session_id}))
+
+    app = AppTest.from_file(APP_PATH, default_timeout=15)
+    app.query_params["demo_handoff"] = "spent-code"
+    app.query_params["table"] = "research_org.finance.encumbrances"
+    app.run()
+
+    assert not app.exception
+    assert not app.warning
+    assert app.session_state["authenticated"] is True
+    assert app.session_state["user_email"] == "finance.user@research-org.ca"
+    assert app.session_state["_dd_demo_shared_session"] == session_id
+    assert "demo_handoff" not in app.query_params
+    assert app.query_params["table"] in ("research_org.finance.encumbrances", ["research_org.finance.encumbrances"])
+
+
+def test_transient_portal_error_does_not_revoke_authenticated_demo_session(monkeypatch):
+    import httpx
+    import streamlit as st
+
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_URL", "http://dd-portal:8000")
+    monkeypatch.setenv("DD_DEMO_HANDOFF_SECRET", "s" * 48)
+    session_id = "demo-session-" + ("d" * 43)
+    monkeypatch.setattr(type(st.context), "cookies", property(lambda _self: {"dd_portal_session": session_id}))
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: (_ for _ in ()).throw(httpx.ConnectError("portal restart")))
+
+    app = authenticated_app()
+    app.session_state["_dd_demo_shared_session"] = session_id
+    app.session_state["_dd_demo_session_verified_at"] = 0.0
+    app.run()
+
+    assert not app.exception
+    assert app.session_state["authenticated"] is True
+    assert "_dd_demo_session_verified_at" not in app.session_state
+
+
+def test_dictionary_header_removes_system_theme_and_uses_delegated_wiring(monkeypatch):
+    def header_app():
+        from src.ui.header import render_header
+
+        render_header(user_name="Alice", active_tab="search")
+
+    at = AppTest.from_function(header_app).run()
+    assert not at.exception
+    btn_keys = {b.key for b in at.button if b.key}
+    assert {"theme_btn_light", "theme_btn_dark"}.issubset(btn_keys)
+    assert "theme_btn_system" not in btn_keys
+    html_bodies = " ".join(getattr(el.proto, "body", "") for el in at.get("html"))
+    assert 'data-theme-mode="system"' not in html_bodies
+    assert 'data-theme-mode="light"' in html_bodies
+    assert 'data-theme-mode="dark"' in html_bodies
+
+    from src.ui.header import _inject_wiring_js
+    captured = []
+    monkeypatch.setattr("src.ui.header.st.html", lambda *a, **kw: None)
+    monkeypatch.setattr("src.ui.header.components.html", lambda src, **kw: captured.append(src))
+    _inject_wiring_js(["search"], theme_mode="light")
+    assert captured
+    assert "__ddHeaderDelegatedClick" in captured[0]
+    assert "history.replaceState" in captured[0]
+    assert "setTimeout(wire" not in captured[0]
+
+
 def authenticated_app(tab: str | None = None, mock_login: bool = False) -> AppTest:
     """App with mock auth already completed, optionally on a specific tab."""
     at = AppTest.from_file(APP_PATH, default_timeout=15)

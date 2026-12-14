@@ -10,7 +10,13 @@ from pathlib import Path
 from platform_ui.chrome import append_theme_query_param, build_header_observer_js, format_brand_title
 from platform_ui.icons import get_favicon_data_uri
 from src.auth import apply_demo_persona, check_auth, is_admin, is_pipeline_user, render_signin_page, sign_out  # noqa: E402
-from src.demo.handoff import SESSION_COOKIE, pop_demo_session_theme, redeem_demo_handoff, resolve_demo_session  # noqa: E402
+from src.demo.handoff import (  # noqa: E402
+    SESSION_COOKIE,
+    pop_demo_session_theme,
+    redeem_demo_handoff,
+    resolve_demo_session,
+    was_last_exchange_transient_error,
+)
 from src.demo.personas import DEMO_PERSONAS  # noqa: E402
 from src.ui.header import render_header, render_footer, LOGO_MARK_SVG  # noqa: E402
 
@@ -43,6 +49,102 @@ st.set_page_config(
     page_icon=_PAGE_ICON,
     layout="wide",
 )
+
+# Resolve demo handoff / shared session BEFORE render_css() so Portal theme applies on first pass without st.rerun().
+_handoff_url = ""
+_public_portal_url = ""
+_handoff_failed = False
+if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
+    _handoff_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip()
+    _public_portal_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL", "").strip()
+    _raw_cookie_session = st.context.cookies.get(SESSION_COOKIE, "") if _handoff_url else ""
+    _cookie_session = (
+        _raw_cookie_session
+        if isinstance(_raw_cookie_session, str) and _raw_cookie_session.startswith("demo-session-")
+        else ""
+    )
+    _browser_session = (
+        _cookie_session or st.session_state.get("_dd_demo_shared_session", "")
+    ) if _handoff_url else ""
+    if _browser_session == st.session_state.get("_dd_demo_signed_out"):
+        _browser_session = ""
+    _has_handoff = _handoff_url and "demo_handoff" in st.query_params
+    _now_mono = time.monotonic()
+    _already_verified = bool(
+        _browser_session
+        and not _has_handoff
+        and st.session_state.get("authenticated")
+        and st.session_state.get("_dd_demo_shared_session") == _browser_session
+        and (_now_mono - float(st.session_state.get("_dd_demo_session_verified_at") or 0.0)) < 30.0
+    )
+    if _already_verified:
+        _shared_persona = None
+    else:
+        _shared_persona = (
+            resolve_demo_session(_browser_session, _handoff_url)
+            if _browser_session and not _has_handoff
+            else None
+        )
+    _portal_theme: str | None = None
+    if _has_handoff:
+        _handoff_code = st.query_params["demo_handoff"]
+        _handoff = redeem_demo_handoff(_handoff_code, _handoff_url)
+        if _handoff is not None:
+            sign_out(clear_query_params=False)
+            _persona_id, _handoff_table, _shared_session = _handoff
+            apply_demo_persona(_persona_id)
+            if _shared_session:
+                st.session_state["_dd_demo_shared_session"] = _shared_session
+                st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
+                _portal_theme = pop_demo_session_theme(_shared_session)
+            st.query_params.from_dict({"table": _handoff_table} if _handoff_table else {})
+        else:
+            _fallback_persona = (
+                resolve_demo_session(_cookie_session, _handoff_url) if _cookie_session else None
+            )
+            if _fallback_persona:
+                _portal_theme = pop_demo_session_theme(_cookie_session)
+                st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
+                if (
+                    not st.session_state.get("authenticated")
+                    or st.session_state.get("_dd_demo_shared_session") != _cookie_session
+                ):
+                    sign_out(clear_query_params=False)
+                    apply_demo_persona(_fallback_persona)
+                    st.session_state["_dd_demo_shared_session"] = _cookie_session
+                _keep_table = st.query_params.get("table", "")
+                st.query_params.from_dict({"table": _keep_table} if _keep_table else {})
+            else:
+                sign_out(clear_query_params=False)
+                st.query_params.clear()
+                _handoff_failed = True
+    elif _shared_persona:
+        _portal_theme = pop_demo_session_theme(_browser_session)
+        st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
+        if st.session_state.get("_dd_demo_shared_session") != _browser_session:
+            sign_out(clear_query_params=False)
+            apply_demo_persona(_shared_persona)
+            st.session_state["_dd_demo_shared_session"] = _browser_session
+    elif not _already_verified and st.session_state.get("_dd_demo_shared_session"):
+        st.session_state.pop("_dd_demo_session_verified_at", None)
+        if not was_last_exchange_transient_error():
+            sign_out(clear_query_params=False)
+
+    _cookie_theme = st.context.cookies.get("platform_theme_mode")
+    _has_cookie_theme = (
+        isinstance(_cookie_theme, str)
+        and _cookie_theme.strip().lower() in ("system", "light", "dark")
+    )
+    if (
+        _portal_theme in ("light", "dark")
+        and not st.session_state.get("_platform_theme_explicit")
+        and not _has_cookie_theme
+        and not st.session_state.get("_dd_portal_theme_synced")
+    ):
+        st.session_state["_dd_portal_theme_synced"] = True
+        st.session_state["_platform_theme_mode"] = _portal_theme
+        st.session_state["theme_mode"] = _portal_theme
+        st.session_state["_platform_theme_sync_cookie"] = True
 
 # ── Design system CSS ──────────────────────────────────────────────────────────
 from src.ui.css import render_css  # noqa: E402
@@ -81,68 +183,8 @@ from src.pages.search import render_search_page  # noqa: E402
 # The Streamlit app only enqueues writes; draining + RO snapshot rebuilds run out-of-process.
 
 if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
-    _handoff_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip()
-    _public_portal_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL", "").strip()
-    _browser_session = (
-        st.session_state.get("_dd_demo_shared_session", "") or st.context.cookies.get(SESSION_COOKIE, "")
-    ) if _handoff_url else ""
-    if _browser_session == st.session_state.get("_dd_demo_signed_out"):
-        _browser_session = ""
-    _has_handoff = _handoff_url and "demo_handoff" in st.query_params
-    _now_mono = time.monotonic()
-    _already_verified = bool(
-        _browser_session
-        and not _has_handoff
-        and st.session_state.get("authenticated")
-        and st.session_state.get("_dd_demo_shared_session") == _browser_session
-        and (_now_mono - float(st.session_state.get("_dd_demo_session_verified_at") or 0.0)) < 30.0
-    )
-    if _already_verified:
-        _shared_persona = None
-    else:
-        _shared_persona = (
-            resolve_demo_session(_browser_session, _handoff_url)
-            if _browser_session and not _has_handoff
-            else None
-        )
-    _portal_theme: str | None = None
-    if _has_handoff:
-        _handoff_code = st.query_params["demo_handoff"]
-        sign_out(clear_query_params=False)
-        _handoff = redeem_demo_handoff(_handoff_code, _handoff_url)
-        if _handoff is None:
-            st.query_params.clear()
-            st.warning(t("auth.demo_handoff_failed"))
-        else:
-            _persona_id, _handoff_table, _shared_session = _handoff
-            apply_demo_persona(_persona_id)
-            if _shared_session:
-                st.session_state["_dd_demo_shared_session"] = _shared_session
-                st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
-                _portal_theme = pop_demo_session_theme(_shared_session)
-            st.query_params.from_dict({"table": _handoff_table} if _handoff_table else {})
-    elif _shared_persona:
-        _portal_theme = pop_demo_session_theme(_browser_session)
-        st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
-        if st.session_state.get("_dd_demo_shared_session") != _browser_session:
-            sign_out(clear_query_params=False)
-            apply_demo_persona(_shared_persona)
-            st.session_state["_dd_demo_shared_session"] = _browser_session
-    elif not _already_verified and st.session_state.get("_dd_demo_shared_session"):
-        st.session_state.pop("_dd_demo_session_verified_at", None)
-        sign_out(clear_query_params=False)
-
-    if (
-        _portal_theme in ("light", "dark")
-        and not st.session_state.get("_platform_theme_explicit")
-        and not st.context.cookies.get("platform_theme_mode")
-        and not st.session_state.get("_dd_portal_theme_synced")
-    ):
-        st.session_state["_dd_portal_theme_synced"] = True
-        st.session_state["_platform_theme_mode"] = _portal_theme
-        st.session_state["theme_mode"] = _portal_theme
-        st.session_state["_platform_theme_sync_cookie"] = True
-        st.rerun()
+    if _handoff_failed:
+        st.warning(t("auth.demo_handoff_failed"))
 
     if "authenticated" not in st.session_state:
         st.session_state.authenticated = False
@@ -220,6 +262,9 @@ st.markdown('<div class="dd-page" role="main" aria-live="polite">', unsafe_allow
 
 groups = tuple(st.session_state.get("user_groups", [])) if st.session_state.get("user_groups") else ("none",)
 active_group = st.session_state.get("group_filter")
+if active_group and active_group != "SELECT_ALL_USERS" and active_group not in groups:
+    st.session_state.pop("group_filter", None)
+    active_group = None
 query_groups = (active_group,) if active_group else groups
 
 

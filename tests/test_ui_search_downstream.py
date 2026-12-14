@@ -154,3 +154,54 @@ def test_search_downstream_exception():
         at.run()
         assert not at.exception
         assert any(caption.value == "detail.downstream_unavailable" for caption in at.caption)
+
+
+def test_search_downstream_renders_related_cards_and_expand_dialog_navigates():
+    def render_downstream():
+        from src.pages.search import _render_detail_downstream_impact
+
+        _render_detail_downstream_impact("research_org.finance.orders", ("finance_group",))
+
+    mock_lineage = pd.DataFrame({
+        "direction": ["DOWNSTREAM", "DOWNSTREAM", "DOWNSTREAM", "DOWNSTREAM", "UPSTREAM"],
+        "entity_type": ["certified table", "TABLE", "TABLE", "TABLE", "TABLE"],
+        "entity_full_name": [
+            "research_org.finance.summary_a",
+            "research_org.finance.summary_b",
+            "research_org.finance.summary_c",
+            "research_org.finance.summary_d",
+            "research_org.finance.raw_src",
+        ],
+        "depth": [1, 1, 2, 2, 1],
+    })
+
+    with patch("src.pages.search.get_multi_hop_lineage", return_value=mock_lineage), \
+         patch("src.pages.search.t", side_effect=lambda k, **kw: f"{k}:{kw}" if kw else k):
+        at = AppTest.from_function(render_downstream)
+        at.session_state["group_filter"] = "finance_group"
+        at.run()
+        assert not at.exception
+
+        # 3 inline cards (.dd-related-card) + expand button + 4-total hint
+        ds_cards = [m.value for m in at.markdown if "dd-related-card" in (m.value or "")]
+        assert len(ds_cards) == 3
+        inline_btns = [b for b in at.button if (b.key or "").startswith("ds_rel_")]
+        assert len(inline_btns) == 3
+        expand_btn = next((b for b in at.button if b.key == "expand_ds_research_org.finance.orders"), None)
+        assert expand_btn is not None
+
+        # Clicking expand opens dialog showing all 4 downstream tables in the same card cells
+        expand_btn.click().run()
+        assert not at.exception
+        dlg_btns = [b for b in at.button if (b.key or "").startswith("ds_dlg_")]
+        assert len(dlg_btns) == 4
+        dlg_cards = [m.value for m in at.markdown if "dd-related-card" in (m.value or "") and "summary_d" in (m.value or "")]
+        assert len(dlg_cards) == 1
+
+        # Clicking Open on a downstream card updates navigation state and clears group_filter
+        dlg_btns[0].click().run()
+        assert not at.exception
+        assert at.session_state["dd_nav_select"] == "research_org.finance.summary_a"
+        assert at.session_state["dd_search_override"] == "summary_a"
+        assert "group_filter" not in at.session_state
+        assert at.query_params["table"] in ("research_org.finance.summary_a", ["research_org.finance.summary_a"])

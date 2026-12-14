@@ -57,6 +57,7 @@ def _render_navigation_button(table_name: str, full_name: str, key_prefix: str) 
     ):
         st.query_params["tab"] = "search"
         st.query_params["table"] = full_name
+        st.session_state.pop("group_filter", None)
         st.session_state["dd_search_override"] = table_name
         st.session_state["dd_nav_select"] = full_name
         st.rerun()
@@ -226,6 +227,7 @@ def render_cms_banner() -> None:
             if st.button(t("discovery.explore_button", name=_tref), key=f"cms_nav_{post['post_id']}", help=t("search.view_details_help"), type="secondary"):
                 st.query_params["tab"] = "search"
                 st.query_params["table"] = _tref
+                st.session_state.pop("group_filter", None)
                 st.session_state["dd_search_override"] = _tref.split(".")[-1]
                 st.session_state["dd_nav_select"] = _tref
                 st.rerun()
@@ -283,35 +285,66 @@ def render_discovery(groups):
         _render_recommended_tab(groups)
 
 
+_COMMON_DISCOVERY_GROUPS = frozenset({"SELECT_ALL_USERS", "all_employees", "all_employees_id", "finance_dept_id"})
+
+
 def _render_notable_tab(groups):
     st.markdown(
         f'<div class="dd-section-header"><span class="dd-eyebrow" '
         f'style="margin-bottom:0;color:var(--ink)">{t("personalization.tab_notable")}</span></div>',
         unsafe_allow_html=True,
     )
-    primary_group = st.session_state.get("group_filter")
-    if not primary_group and groups:
-        primary_group = groups[0]
+    active_filter = st.session_state.get("group_filter")
+    valid_groups = tuple(g for g in (groups or ()) if g and g != "none")
 
-    # "none" is the sentinel app.py uses when user_groups is empty
-    if not primary_group or primary_group == "none":
+    if active_filter and active_filter != "none":
+        target_groups: tuple[str, ...] = (active_filter,)
+        st.info(t("discovery.group_highlights", group=active_filter))
+    elif not valid_groups:
         _render_empty_state("--", t("discovery.no_groups"))
         return
+    else:
+        seen_selectable: set[str] = set()
+        selectable_groups: list[str] = []
+        for g in valid_groups:
+            if g not in _COMMON_DISCOVERY_GROUPS and g not in seen_selectable:
+                seen_selectable.add(g)
+                selectable_groups.append(g)
+        if not selectable_groups:
+            selectable_groups = list(dict.fromkeys(valid_groups))
 
-    if primary_group:
-        st.info(t("discovery.group_highlights", group=primary_group))
-        try:
-            all_authorized = get_authorized_tables((primary_group,))
-            if not all_authorized.empty and "updated_at" in all_authorized.columns:
-                recent_tables = all_authorized.sort_values(by="updated_at", ascending=False).head(10)
-                # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
-                for row_dict in recent_tables.to_dict("records"):
-                    _render_table_card(row_dict, "notable")
+        if len(selectable_groups) == 1:
+            st.info(t("discovery.group_highlights", group=selectable_groups[0]))
+            target_groups = valid_groups
+        else:
+            scope_opts = ["__all__", *selectable_groups]
+            if st.session_state.get("discovery_group_scope") not in scope_opts:
+                st.session_state["discovery_group_scope"] = "__all__"
+            selected_scope = st.selectbox(
+                t("discovery.group_selector_label"),
+                options=scope_opts,
+                format_func=lambda opt: t("discovery.all_my_groups") if opt == "__all__" else opt,
+                key="discovery_group_scope",
+            )
+            if selected_scope == "__all__":
+                st.info(t("discovery.all_groups_highlights", groups=", ".join(selectable_groups)))
+                target_groups = valid_groups
             else:
-                _render_empty_state("--", t("discovery.no_updates"))
-        except Exception as e:
-            logging.error("Error in discovery tab: %s", e)
-            st.error(t("discovery.load_error"))
+                st.info(t("discovery.group_highlights", group=selected_scope))
+                target_groups = (selected_scope,)
+
+    try:
+        all_authorized = get_authorized_tables(target_groups)
+        if not all_authorized.empty and "updated_at" in all_authorized.columns:
+            recent_tables = all_authorized.sort_values(by="updated_at", ascending=False).head(10)
+            # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
+            for row_dict in recent_tables.to_dict("records"):
+                _render_table_card(row_dict, "notable")
+        else:
+            _render_empty_state("--", t("discovery.no_updates"))
+    except Exception as e:
+        logging.error("Error in discovery tab: %s", e)
+        st.error(t("discovery.load_error"))
 
 
 def _render_bookmarks_tab(groups):

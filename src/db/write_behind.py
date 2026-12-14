@@ -133,6 +133,8 @@ class DictionaryWriteBehindRuntime:
     ) -> None:
         self.redis = redis_client
         self.outbox = outbox or dictionary_outbox(redis_client)
+        self._cache_lock = threading.RLock()
+        self._read_cache: dict[tuple[str, int], list[dict[str, Any]]] = {}
         self.snapshot_path: Path | None = (
             Path(snapshot_path) if snapshot_path else None
         )
@@ -145,10 +147,16 @@ class DictionaryWriteBehindRuntime:
         else:
             self.snapshot = ReadOnlyDuckDBManager()
 
+    def clear_read_cache(self) -> None:
+        """Clear the in-process epoch-keyed write-behind read cache."""
+        with self._cache_lock:
+            self._read_cache.clear()
+
     def reload_snapshot_if_present(self) -> bool:
         """Reload the RO DuckDB snapshot from ``self.snapshot_path`` if it exists on disk."""
         if self.snapshot_path and self.snapshot_path.exists():
             self.snapshot.swap_snapshot(self.snapshot_path)
+            self.clear_read_cache()
             return True
         return False
 
@@ -160,19 +168,36 @@ class DictionaryWriteBehindRuntime:
     ) -> list[dict[str, Any]]:
         """Read baseline rows from RO DuckDB merged with Redis overlay, reloading stale snapshots."""
         pk_field = DURABLE_TABLE_PKS[table]
+        epoch = self.outbox.get_cache_epoch()
+        cache_key = (table, epoch)
 
-        def _read() -> list[dict[str, Any]]:
-            base_rows, generation = self.snapshot.read_table_with_generation(table)
-            _attach_synthetic_pk(table, base_rows)
-            return self.outbox.read_merged(
-                table,
-                base_rows,
-                pk_field,
-                snapshot_generation=generation,
-                pk_value=pk_value,
-            )
+        with self._cache_lock:
+            cached = self._read_cache.get(cache_key)
 
-        return run_with_snapshot_reload(_read, self.reload_snapshot_if_present)
+        if cached is None:
+            def _read() -> list[dict[str, Any]]:
+                base_rows, generation = self.snapshot.read_table_with_generation(table)
+                _attach_synthetic_pk(table, base_rows)
+                return self.outbox.read_merged(
+                    table,
+                    base_rows,
+                    pk_field,
+                    snapshot_generation=generation,
+                    pk_value=None,
+                )
+
+            cached = run_with_snapshot_reload(_read, self.reload_snapshot_if_present)
+            with self._cache_lock:
+                for old_key in [k for k in self._read_cache if k[0] == table and k[1] != epoch]:
+                    self._read_cache.pop(old_key, None)
+                if len(self._read_cache) >= 32:
+                    self._read_cache.pop(next(iter(self._read_cache)), None)
+                self._read_cache[cache_key] = [dict(r) for r in cached]
+
+        if pk_value is not None:
+            target_pk = str(pk_value)
+            return [dict(r) for r in cached if str(r.get(pk_field)) == target_pk]
+        return [dict(r) for r in cached]
 
     def upsert(
         self,
@@ -201,7 +226,7 @@ class DictionaryWriteBehindRuntime:
             prepared["id"] = str(uuid.uuid4())
 
         ts = updated_at or utc_now_iso()
-        return self.outbox.write_upsert(
+        res = self.outbox.write_upsert(
             table,
             pk_field,
             prepared,
@@ -209,6 +234,8 @@ class DictionaryWriteBehindRuntime:
             actor=actor,
             correlation_id=correlation_id,
         )
+        self.clear_read_cache()
+        return res
 
     def delete(
         self,
@@ -221,7 +248,7 @@ class DictionaryWriteBehindRuntime:
     ) -> dict[str, Any]:
         """Atomically write a delete tombstone to Redis overlay + ``stream:pending_sync``."""
         pk_field = DURABLE_TABLE_PKS[table]
-        return self.outbox.write_delete(
+        res = self.outbox.write_delete(
             table,
             pk_field,
             pk_value,
@@ -229,6 +256,8 @@ class DictionaryWriteBehindRuntime:
             actor=actor,
             correlation_id=correlation_id,
         )
+        self.clear_read_cache()
+        return res
 
 
 def _resolve_snapshot_path() -> str:

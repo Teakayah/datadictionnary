@@ -231,7 +231,7 @@ def test_csv_export_neutralizes_formulas_and_hardened_helpers():
     assert "'-evil" in csv_text
     assert "'\tevil" in csv_text
 
-    assert 'rel="noopener noreferrer"' in (REPO_ROOT / "src" / "pages" / "search.py").read_text(encoding="utf-8")
+    assert 'rel="noopener noreferrer"' in (REPO_ROOT / "src" / "pages" / "search_detail.py").read_text(encoding="utf-8")
     assert "timeout=15" in (REPO_ROOT / "src" / "comments.py").read_text(encoding="utf-8")
     assert "INSTALL vss" not in (REPO_ROOT / "src" / "semantic.py").read_text(encoding="utf-8")
 

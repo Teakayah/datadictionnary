@@ -41,6 +41,7 @@ from platform_ui.tokens import (
     ALLOWED_THEME_MODES,
     DEFAULT_DARK_TOKENS,
     DEFAULT_LIGHT_TOKENS,
+    THEME_SELECTOR_MODES,
     TOKEN_KEYS,
     contrast_ratio,
     normalize_tokens,
@@ -159,10 +160,10 @@ def get_theme_mode(
     *,
     preferences: ThemePreferences | None = None,
 ) -> str:
-    """Return the active theme mode ('system' | 'light' | 'dark')."""
-    default_mode = "system"
+    """Return the active theme mode ('light' | 'dark', plus legacy 'system' if stored)."""
+    default_mode = "light"
     if profile:
-        prof_mode = str(profile.get("default_theme_mode", "system") or "system").strip().lower()
+        prof_mode = str(profile.get("default_theme_mode", "light") or "light").strip().lower()
         if prof_mode in VALID_THEME_MODES:
             default_mode = prof_mode
 
@@ -180,7 +181,7 @@ def set_theme_mode(
     preferences: ThemePreferences | None = None,
 ) -> None:
     """Set the active theme mode in Streamlit session state (and optional preference store)."""
-    norm = str(mode or "system").strip().lower()
+    norm = str(mode or "light").strip().lower()
     if norm in VALID_THEME_MODES:
         _platform_set_theme_mode(norm, preferences=preferences)
         st.session_state["theme_mode"] = norm
@@ -247,9 +248,15 @@ def _cached_brand_theme_css(
     dark_extra = _format_extra_css_vars(dark_tokens)
 
     if theme_mode == "dark":
-        extra_css = f":root {{\n{dark_extra}\n{_DARK_SURFACE_OVERRIDES}}}\n"
+        extra_css = (
+            f":root, :root[data-theme=\"dark\"] {{\n{dark_extra}\n{_DARK_SURFACE_OVERRIDES}}}\n"
+            f":root[data-theme=\"light\"] {{\n{light_extra}\n    color-scheme: light;\n}}\n"
+        )
     elif theme_mode == "light":
-        extra_css = f":root {{\n{light_extra}\n    color-scheme: light;\n}}\n"
+        extra_css = (
+            f":root, :root[data-theme=\"light\"] {{\n{light_extra}\n    color-scheme: light;\n}}\n"
+            f":root[data-theme=\"dark\"] {{\n{dark_extra}\n{_DARK_SURFACE_OVERRIDES}}}\n"
+        )
     else:
         extra_css = (
             f":root {{\n{light_extra}\n    color-scheme: light dark;\n}}\n"
@@ -383,6 +390,7 @@ __all__ = [
     "DEFAULT_DARK_TOKENS",
     "DEFAULT_LIGHT_TOKENS",
     "DESIGN_CSS",
+    "THEME_SELECTOR_MODES",
     "VALID_THEME_MODES",
     "VIS_WIDE_CSS",
     "build_brand_theme_css",

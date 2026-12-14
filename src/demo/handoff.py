@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import threading
 
 import httpx
 
@@ -12,6 +13,47 @@ SESSION_COOKIE = "dd_portal_session"
 _SESSION_PATTERN = re.compile(r"demo-session-[A-Za-z0-9_-]{43}")
 _VALID_THEME_MODES = frozenset({"system", "light", "dark"})
 _SESSION_THEMES: dict[str, str] = {}
+_ORIG_HTTPX_POST = httpx.post
+_CLIENT_LOCK = threading.Lock()
+_HANDOFF_CLIENT: httpx.Client | None = None
+_SECRET_CACHE: tuple[str, int, str] | None = None
+_EXCHANGE_STATE = threading.local()
+
+
+def was_last_exchange_transient_error() -> bool:
+    """Return True when the most recent Portal exchange failed due to a transient error."""
+    return bool(getattr(_EXCHANGE_STATE, "transient_error", False))
+
+
+def _get_handoff_client() -> httpx.Client:
+    """Return a shared keep-alive ``httpx.Client`` for Portal handoff calls."""
+    global _HANDOFF_CLIENT
+    with _CLIENT_LOCK:
+        if _HANDOFF_CLIENT is None or _HANDOFF_CLIENT.is_closed:
+            _HANDOFF_CLIENT = httpx.Client(timeout=5.0, trust_env=False)
+        return _HANDOFF_CLIENT
+
+
+def _read_handoff_secret() -> str:
+    """Read the demo handoff key from env or cached ``DD_DEMO_HANDOFF_SECRET_FILE``."""
+    global _SECRET_CACHE
+    secret = os.getenv("DD_DEMO_HANDOFF_SECRET", "").strip()
+    if secret:
+        return secret
+    secret_path = os.getenv("DD_DEMO_HANDOFF_SECRET_FILE", "").strip()
+    if not secret_path:
+        return ""
+    try:
+        path_obj = Path(secret_path)
+        mtime_ns = path_obj.stat().st_mtime_ns
+        cached = _SECRET_CACHE
+        if cached is not None and cached[0] == secret_path and cached[1] == mtime_ns:
+            return cached[2]
+        secret = path_obj.read_text(encoding="utf-8").strip()
+        _SECRET_CACHE = (secret_path, mtime_ns, secret)
+        return secret
+    except OSError:
+        return ""
 
 
 def _remember_session_theme(session: str, data: dict) -> None:
@@ -30,29 +72,30 @@ def pop_demo_session_theme(session: str) -> str | None:
 
 
 def _exchange(portal_url: str, path: str, payload: dict[str, str]) -> dict | None:
+    _EXCHANGE_STATE.transient_error = False
     if os.getenv("ENVIRONMENT", "").lower() != "development" or os.getenv("ENABLE_MOCK_AUTH", "").lower() != "true":
         return None
     if not portal_url:
         return None
-    secret = os.getenv("DD_DEMO_HANDOFF_SECRET", "").strip()
-    secret_path = os.getenv("DD_DEMO_HANDOFF_SECRET_FILE", "").strip()
-    if not secret and secret_path:
-        try:
-            secret = Path(secret_path).read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
+    secret = _read_handoff_secret()
     if len(secret) < 32 or not secret.isascii():
         return None
+    url = f"{portal_url.rstrip('/')}/api/v1/auth/{path}"
+    headers = {"X-Demo-Handoff-Key": secret}
     try:
-        response = httpx.post(
-            f"{portal_url.rstrip('/')}/api/v1/auth/{path}",
-            json=payload,
-            headers={"X-Demo-Handoff-Key": secret},
-            timeout=5,
-            trust_env=False,
-        )
+        if httpx.post is _ORIG_HTTPX_POST:
+            response = _get_handoff_client().post(url, json=payload, headers=headers)
+        else:
+            response = httpx.post(url, json=payload, headers=headers, timeout=5, trust_env=False)
         response.raise_for_status()
         data = response.json()
+    except httpx.HTTPStatusError as exc:
+        if exc.response is not None and exc.response.status_code >= 500:
+            _EXCHANGE_STATE.transient_error = True
+        return None
+    except (httpx.TransportError, TimeoutError):
+        _EXCHANGE_STATE.transient_error = True
+        return None
     except (httpx.HTTPError, ValueError):
         return None
     return data if isinstance(data, dict) else None

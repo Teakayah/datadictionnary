@@ -85,15 +85,16 @@ def test_deep_link_persists_on_select_clears_on_back_and_restores_on_refresh():
         at.run()
         at.selectbox(key="catalog_search").set_value("orders").run()
 
-        view_btn = next(b for b in at.button if b.key and b.key.startswith("view_main.sales.orders_"))
-        view_btn.click().run()
-
+        # Single authorized result auto-opens detail panel directly
         assert at.query_params["tab"] in ("search", ["search"])
         assert at.query_params["table"] in ("main.sales.orders", ["main.sales.orders"])
 
-        # Clicking back clears table query param
+        # Clicking back clears table query param and reveals the result card
         at.button(key="search_back").click().run()
         assert "table" not in at.query_params
+        view_btn = next(b for b in at.button if b.key and b.key.startswith("view_main.sales.orders_"))
+        view_btn.click().run()
+        assert at.query_params["table"] in ("main.sales.orders", ["main.sales.orders"])
 
         # Simulate browser refresh with ?tab=search&table=main.sales.orders and fresh session_state
         at_refresh = AppTest.from_function(search_app)
@@ -410,9 +411,9 @@ def test_airgapped_fonts_and_ui_polish(monkeypatch):
     css_normal = _get_base_css()
     assert "fonts.googleapis.com" in css_normal
 
-    # MutationObserver guard in header.py
+    # Single delegated click listener guard in header.py
     header_src = (REPO_ROOT / "src" / "ui" / "header.py").read_text(encoding="utf-8")
-    assert "if (!window.__ddHeaderObserver" in header_src
+    assert "if (!parentWin.__ddHeaderDelegatedClick)" in header_src
 
     # Dynamic footer renders CATALOG_CACHE.SCHEMA_CACHE
     def footer_app():

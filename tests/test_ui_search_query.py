@@ -776,23 +776,44 @@ def test_search_query_free_text_not_in_table_options():
 
     at = AppTest.from_function(render_search)
     at.session_state["catalog_search"] = "revenue"
-    mock_authorized = pd.DataFrame([{
-        "full_name": "main.sales.fct_gross_sales",
-        "table_name": "fct_gross_sales",
-        "catalog_name": "main",
-        "schema_name": "sales",
-        "table_description": "Gross revenue summary",
-    }])
-    mock_results = pd.DataFrame([{
-        "full_name": "main.sales.fct_gross_sales",
-        "name": "fct_gross_sales",
-        "table_name": "fct_gross_sales",
-        "match_type": "Table",
-        "catalog_name": "main",
-        "schema_name": "sales",
-        "description": "Gross revenue summary",
-        "dq_score": 90,
-    }])
+    mock_authorized = pd.DataFrame([
+        {
+            "full_name": "main.sales.fct_gross_sales",
+            "table_name": "fct_gross_sales",
+            "catalog_name": "main",
+            "schema_name": "sales",
+            "table_description": "Gross revenue summary",
+        },
+        {
+            "full_name": "main.sales.fct_net_revenue",
+            "table_name": "fct_net_revenue",
+            "catalog_name": "main",
+            "schema_name": "sales",
+            "table_description": "Net revenue summary",
+        },
+    ])
+    mock_results = pd.DataFrame([
+        {
+            "full_name": "main.sales.fct_gross_sales",
+            "name": "fct_gross_sales",
+            "table_name": "fct_gross_sales",
+            "match_type": "Table",
+            "catalog_name": "main",
+            "schema_name": "sales",
+            "description": "Gross revenue summary",
+            "dq_score": 90,
+        },
+        {
+            "full_name": "main.sales.fct_net_revenue",
+            "name": "fct_net_revenue",
+            "table_name": "fct_net_revenue",
+            "match_type": "Table",
+            "catalog_name": "main",
+            "schema_name": "sales",
+            "description": "Net revenue summary",
+            "dq_score": 88,
+        },
+    ])
 
     orig_selectbox = st.selectbox
     captured_kwargs = {}
@@ -857,7 +878,7 @@ def test_search_duplicate_table_names_resolves_exact_full_name():
 
 
 def test_search_column_match_opens_parent_table_detail():
-    """Clicking View details on a Column match opens the parent table detail panel."""
+    """A single Column match auto-opens the parent table detail panel directly."""
     def render_search():
         import streamlit as st
         from src.pages.search import render_search_page
@@ -888,9 +909,159 @@ def test_search_column_match_opens_parent_table_detail():
          patch("src.pages.search._pref_upsert"):
         at.run()
 
-        view_btn = next(b for b in at.button if b.key and b.key.startswith("view_main.sales.orders_"))
-        view_btn.click().run()
-
         assert not at.exception
+        assert not [b for b in at.button if b.key and b.key.startswith("view_")]
         assert at.session_state["_dd_sticky_nav"] == "main.sales.orders"
         assert any("main.sales.orders" in c.value for c in at.code)
+
+
+def _run_search_page_app():
+    import streamlit as st
+    from src.pages.search import render_search_page
+
+    st.session_state["user_email"] = "test@example.com"
+    render_search_page(("group1",))
+
+
+def test_search_single_authorized_result_auto_opens_detail_panel():
+    """Searching with exactly one authorized result opens its detail panel directly."""
+    at = AppTest.from_function(_run_search_page_app)
+    mock_authorized = pd.DataFrame([
+        {"full_name": "main.sales.orders", "table_name": "orders", "catalog_name": "main", "schema_name": "sales", "table_description": "Customer orders", "dq_score": 90},
+        {"full_name": "main.hr.employees", "table_name": "employees", "catalog_name": "main", "schema_name": "hr", "table_description": "Employees", "dq_score": 80},
+    ])
+    mock_results = pd.DataFrame([
+        {"full_name": "main.sales.orders", "name": "orders", "table_name": "orders", "match_type": "Table", "catalog_name": "main", "schema_name": "sales", "description": "Customer orders", "dq_score": 90},
+    ])
+
+    with patch("src.pages.search.get_authorized_tables", return_value=mock_authorized), \
+         patch("src.pages.search.search_all_metadata", return_value=mock_results), \
+         patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
+         patch("src.pages.search.get_table_comments", return_value=[]), \
+         patch("src.pages.search.get_table_steward", return_value=""), \
+         patch("src.pages.search.get_column_overrides", return_value={}), \
+         patch("src.pages.search.run_query", return_value=pd.DataFrame()), \
+         patch("src.pages.search.get_multi_hop_lineage", return_value=pd.DataFrame()), \
+         patch("src.pages.search._build_lineage_graph", return_value=([{"id": "main.sales.orders", "label": "orders", "current": True}], [])), \
+         patch("src.pages.search.t", side_effect=lambda k, **kw: k), \
+         patch("src.pages.search.track_search"), \
+         patch("src.pages.search._pref_upsert"):
+        at.run()
+        at.selectbox(key="catalog_search").set_value("orders").run()
+
+        assert not at.exception
+        assert not [b for b in at.button if b.key and b.key.startswith("view_")]
+        assert at.session_state["_dd_sticky_nav"] == "main.sales.orders"
+        assert at.query_params["table"] in ("main.sales.orders", ["main.sales.orders"])
+        assert any("main.sales.orders" in c.value for c in at.code)
+
+
+def test_search_single_result_back_button_dismisses_auto_open_until_query_changes():
+    """Clicking Back returns to the result card cleanly and resets once the query changes."""
+    at = AppTest.from_function(_run_search_page_app)
+    mock_authorized = pd.DataFrame([
+        {"full_name": "main.sales.orders", "table_name": "orders", "catalog_name": "main", "schema_name": "sales", "table_description": "Customer orders", "dq_score": 90},
+        {"full_name": "main.hr.employees", "table_name": "employees", "catalog_name": "main", "schema_name": "hr", "table_description": "Employees", "dq_score": 80},
+    ])
+    results_by_query = {
+        "orders": pd.DataFrame([
+            {"full_name": "main.sales.orders", "name": "orders", "table_name": "orders", "match_type": "Table", "catalog_name": "main", "schema_name": "sales", "description": "Customer orders", "dq_score": 90},
+        ]),
+        "employees": pd.DataFrame([
+            {"full_name": "main.hr.employees", "name": "employees", "table_name": "employees", "match_type": "Table", "catalog_name": "main", "schema_name": "hr", "description": "Employees", "dq_score": 80},
+        ]),
+    }
+
+    with patch("src.pages.search.get_authorized_tables", return_value=mock_authorized), \
+         patch("src.pages.search.search_all_metadata", side_effect=lambda q, g: results_by_query[q]), \
+         patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
+         patch("src.pages.search.get_table_comments", return_value=[]), \
+         patch("src.pages.search.get_table_steward", return_value=""), \
+         patch("src.pages.search.get_column_overrides", return_value={}), \
+         patch("src.pages.search.run_query", return_value=pd.DataFrame()), \
+         patch("src.pages.search.get_multi_hop_lineage", return_value=pd.DataFrame()), \
+         patch("src.pages.search._build_lineage_graph", return_value=([], [])), \
+         patch("src.pages.search.t", side_effect=lambda k, **kw: k), \
+         patch("src.pages.search.track_search"), \
+         patch("src.pages.search._pref_upsert"):
+        at.run()
+        at.selectbox(key="catalog_search").set_value("orders").run()
+        assert at.session_state["_dd_sticky_nav"] == "main.sales.orders"
+
+        # Clicking Back shows the result card instead of re-auto-opening
+        at.button(key="search_back").click().run()
+        assert not at.exception
+        assert "_dd_sticky_nav" not in at.session_state
+        assert at.session_state["_dd_auto_open_dismissed"] == "orders"
+        assert "table" not in at.query_params
+        view_btn = next(b for b in at.button if b.key and b.key.startswith("view_main.sales.orders_"))
+
+        # Manual View details click clears dismissal and opens again
+        view_btn.click().run()
+        assert at.session_state["_dd_sticky_nav"] == "main.sales.orders"
+        assert "_dd_auto_open_dismissed" not in at.session_state
+
+        # Back again, then changing query resets dismissal so the new single hit auto-opens
+        at.button(key="search_back").click().run()
+        assert at.session_state["_dd_auto_open_dismissed"] == "orders"
+        at.selectbox(key="catalog_search").set_value("employees").run()
+        assert not at.exception
+        assert "_dd_auto_open_dismissed" not in at.session_state
+        assert at.session_state["_dd_sticky_nav"] == "main.hr.employees"
+        assert at.query_params["table"] in ("main.hr.employees", ["main.hr.employees"])
+
+
+def test_search_single_table_with_multiple_match_rows_auto_opens():
+    """Multiple hit rows for the same single authorized table still auto-open it."""
+    at = AppTest.from_function(_run_search_page_app)
+    mock_authorized = pd.DataFrame([
+        {"full_name": "main.sales.orders", "table_name": "orders", "catalog_name": "main", "schema_name": "sales", "table_description": "Customer orders", "dq_score": 90},
+    ])
+    mock_results = pd.DataFrame([
+        {"full_name": "main.sales.orders", "name": "orders", "table_name": "orders", "match_type": "Table", "catalog_name": "main", "schema_name": "sales", "description": "Customer orders", "dq_score": 90},
+        {"full_name": "main.sales.orders", "name": "order_id", "table_name": "orders", "match_type": "Column", "catalog_name": "main", "schema_name": "sales", "description": "Primary key", "dq_score": 90},
+    ])
+
+    with patch("src.pages.search.get_authorized_tables", return_value=mock_authorized), \
+         patch("src.pages.search.search_all_metadata", return_value=mock_results), \
+         patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
+         patch("src.pages.search.get_table_comments", return_value=[]), \
+         patch("src.pages.search.get_table_steward", return_value=""), \
+         patch("src.pages.search.get_column_overrides", return_value={}), \
+         patch("src.pages.search.run_query", return_value=pd.DataFrame()), \
+         patch("src.pages.search.get_multi_hop_lineage", return_value=pd.DataFrame()), \
+         patch("src.pages.search._build_lineage_graph", return_value=([{"id": "main.sales.orders", "label": "orders", "current": True}], [])), \
+         patch("src.pages.search.t", side_effect=lambda k, **kw: k), \
+         patch("src.pages.search.track_search"), \
+         patch("src.pages.search._pref_upsert"):
+        at.run()
+        at.selectbox(key="catalog_search").set_value("orders").run()
+
+        assert not at.exception
+        assert not [b for b in at.button if b.key and b.key.startswith("view_")]
+        assert at.session_state["_dd_sticky_nav"] == "main.sales.orders"
+
+
+def test_search_multiple_distinct_results_do_not_auto_open():
+    """When two distinct tables match, show the result cards instead of auto-opening."""
+    at = AppTest.from_function(_run_search_page_app)
+    mock_authorized = pd.DataFrame([
+        {"full_name": "main.bronze.orders", "table_name": "orders", "catalog_name": "main", "schema_name": "bronze", "table_description": "Raw orders"},
+        {"full_name": "main.gold.orders", "table_name": "orders", "catalog_name": "main", "schema_name": "gold", "table_description": "Curated orders"},
+    ])
+    mock_results = pd.DataFrame([
+        {"full_name": "main.bronze.orders", "name": "orders", "table_name": "orders", "match_type": "Table", "catalog_name": "main", "schema_name": "bronze", "description": "Raw orders", "dq_score": 50},
+        {"full_name": "main.gold.orders", "name": "orders", "table_name": "orders", "match_type": "Table", "catalog_name": "main", "schema_name": "gold", "description": "Curated orders", "dq_score": 100},
+    ])
+
+    with patch("src.pages.search.get_authorized_tables", return_value=mock_authorized), \
+         patch("src.pages.search.search_all_metadata", return_value=mock_results), \
+         patch("src.pages.search.t", side_effect=lambda k, **kw: k), \
+         patch("src.pages.search.track_search"):
+        at.run()
+        at.selectbox(key="catalog_search").set_value("orders").run()
+
+        assert not at.exception
+        assert "_dd_sticky_nav" not in at.session_state
+        view_btns = [b for b in at.button if b.key and b.key.startswith("view_")]
+        assert len(view_btns) == 2

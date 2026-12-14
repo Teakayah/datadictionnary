@@ -52,8 +52,34 @@ def _dq_grade(score_str) -> tuple:
     return "D", "dq-d"
 
 
-def _compute_live_completeness(table_full_name: str) -> float:
+def _compute_live_completeness(
+    table_full_name: str,
+    *,
+    cols_df=None,
+    col_overrides: dict | None = None,
+) -> float:
     """Live column-definition coverage: (metadata comment OR user override) / total cols."""
+    if cols_df is not None:
+        if getattr(cols_df, "empty", True):
+            return 0.0
+        total = len(cols_df)
+        if total <= 0:
+            return 0.0
+        overrides = col_overrides or {}
+        defined = 0
+        cnames = cols_df["column_name"].tolist() if "column_name" in cols_df else [""] * total
+        ccomments = cols_df["comment"].tolist() if "comment" in cols_df else [""] * total
+        for cname_raw, comment_raw in zip(cnames, ccomments):
+            has_comment = isinstance(comment_raw, str) and bool(comment_raw.strip())
+            if not has_comment and comment_raw is not None and not isinstance(comment_raw, str):
+                s = str(comment_raw).strip()
+                has_comment = bool(s and s.lower() != "nan")
+            cname = "" if cname_raw is None else str(cname_raw)
+            ovr_def = str((overrides.get(cname) or {}).get("definition") or "").strip()
+            if has_comment or ovr_def:
+                defined += 1
+        return defined / total * 100.0
+
     bno_tbl = (
         "user_data.business_name_overrides"
         if _duckdb_available()

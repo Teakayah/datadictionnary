@@ -427,13 +427,21 @@ def test_search_page_active_group():
     assert "group_filter" not in at.session_state
 
 def test_search_page_search_query_execution():
-    """Verify that search query executes and shows results."""
+    """Verify that search query executes and shows results when multiple tables match."""
     def app_wrapper():
         import pandas as pd
         from unittest.mock import patch
         from src.pages.search import render_search_page
-        with patch("src.pages.search.get_authorized_tables", return_value=pd.DataFrame({"full_name": ["main.sales.orders"], "table_name": ["orders"], "catalog_name": ["main"], "schema_name": ["sales"], "dq_score": [95]})), \
-             patch("src.pages.search.search_all_metadata", return_value=pd.DataFrame({"full_name": ["main.sales.orders"], "table_name": ["orders"], "catalog_name": ["main"], "schema_name": ["sales"], "dq_score": [95], "match_type": ["Table"]})), \
+        multi_df = pd.DataFrame({
+            "full_name": ["main.sales.orders", "main.sales.order_items"],
+            "table_name": ["orders", "order_items"],
+            "catalog_name": ["main", "main"],
+            "schema_name": ["sales", "sales"],
+            "dq_score": [95, 90],
+            "match_type": ["Table", "Table"],
+        })
+        with patch("src.pages.search.get_authorized_tables", return_value=multi_df), \
+             patch("src.pages.search.search_all_metadata", return_value=multi_df), \
              patch("src.pages.search.track_search"), \
              patch("src.pages.search._render_detail_panel"), \
              patch("src.pages.search.t", side_effect=lambda k, **kw: k):
@@ -644,12 +652,7 @@ def test_search_comments_replies_render():
         at.run()
         at.selectbox(key="catalog_search").set_value("orders").run()
 
-        # Click view details
-        buttons = at.button
-        view_btns = [b for b in buttons if b.key and b.key.startswith("view_")]
-        view_btns[0].click().run()
-
-        # Check that we can see comment rendering elements
+        # Single authorized result auto-opens detail panel directly with comments & replies
         markdown_values = [m.value for m in at.markdown]
 
         has_comment = any("This is a comment" in val for val in markdown_values)

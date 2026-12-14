@@ -53,7 +53,8 @@ COPY design_system/ ./design_system/
 COPY .streamlit/    ./.streamlit/
 
 ENV HOME=/tmp \
-    DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb_extensions
+    DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb_extensions \
+    STREAMLIT_SERVER_FILE_WATCHER_TYPE=none
 
 USER 10001:10001
 
@@ -73,7 +74,8 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
 CMD ["streamlit", "run", "app.py", \
      "--server.port=8501", \
      "--server.address=0.0.0.0", \
-     "--server.headless=true"]
+     "--server.headless=true", \
+     "--server.fileWatcherType=none"]
 
 # Compatibility target used by the joint demo.
 FROM final AS platform-auth

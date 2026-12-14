@@ -649,3 +649,129 @@ def test_discovery_recommended_tab_df_empty(m1, m2):
 
     at = AppTest.from_function(app_wrapper).run()
     assert not at.exception
+
+
+def test_discovery_notable_shows_single_user_group_and_multi_group_all():
+    def _single_group_app():
+        from unittest.mock import patch
+        import pandas as pd
+        from src.ui.cards.discovery import render_discovery
+
+        with patch("src.ui.cards.discovery.get_active_posts", return_value=[]), \
+             patch("src.ui.cards.discovery.get_authorized_tables", return_value=pd.DataFrame()) as mock_tables:
+            render_discovery(("hr_group", "all_employees", "SELECT_ALL_USERS"))
+            mock_tables.assert_called_once_with(("hr_group", "all_employees", "SELECT_ALL_USERS"))
+
+    at_hr = AppTest.from_function(_single_group_app).run()
+    assert not at_hr.exception
+    assert any("hr_group" in i.value for i in at_hr.info)
+
+    def _multi_group_app():
+        from unittest.mock import patch
+        import pandas as pd
+        from src.ui.cards.discovery import render_discovery
+
+        groups = ("finance_group", "research_group", "hr_group", "it_group", "SELECT_ALL_USERS")
+        with patch("src.ui.cards.discovery.get_active_posts", return_value=[]), \
+             patch("src.ui.cards.discovery.get_authorized_tables", return_value=pd.DataFrame()) as mock_tables:
+            render_discovery(groups)
+            mock_tables.assert_called_once_with(groups)
+
+    at_admin = AppTest.from_function(_multi_group_app).run()
+    assert not at_admin.exception
+    assert any("research_group" in i.value and "hr_group" in i.value for i in at_admin.info)
+
+
+def test_search_detail_grants_uses_session_groups_and_demo_mode_reflects_caller_group(monkeypatch):
+    from src.db.queries import run_query
+
+    monkeypatch.setenv("DEMO_DATA", "true")
+    df_grants = run_query(
+        "SELECT DISTINCT principal, privilege FROM dictionary_cache.permissions_cache WHERE table_full_name = %(table_full_name)s",
+        {
+            "table_full_name": "main.analytics.transactions",
+            "grant_group_0": "hr_group",
+            "grant_group_1": "all_employees",
+            "grant_group_2": "SELECT_ALL_USERS",
+        },
+    )
+    assert list(df_grants["principal"]) == ["hr_group"]
+
+    def _detail_app():
+        import streamlit as st
+        import pandas as pd
+        from unittest.mock import patch
+        from src.pages.search import _render_detail_panel
+
+        st.session_state["user_groups"] = ["hr_group", "all_employees", "SELECT_ALL_USERS"]
+        st.session_state["group_filter"] = "SELECT_ALL_USERS"
+        row = pd.Series({
+            "catalog_name": "main",
+            "schema_name": "hr",
+            "table_name": "roster",
+            "full_name": "main.hr.roster",
+            "table_description": "Roster",
+            "dq_score": 80,
+            "steward_email": "hr@example.com",
+        })
+        seen_groups = []
+
+        def fake_load(fn, groups):
+            seen_groups.append(groups)
+            return pd.DataFrame([{"principal": "hr_group", "privilege": "SELECT"}])
+
+        with patch("src.pages.search._load_detail_grants", side_effect=fake_load), \
+             patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
+             patch("src.pages.search.get_column_overrides", return_value={}), \
+             patch("src.pages.search.get_table_steward", return_value="hr@example.com"), \
+             patch("src.pages.search.get_table_comments", return_value=[]), \
+             patch("src.pages.search.get_multi_hop_lineage", return_value=pd.DataFrame()), \
+             patch("src.pages.search.run_query", return_value=pd.DataFrame()):
+            _render_detail_panel(row, "main.hr.roster", ("SELECT_ALL_USERS",))
+        st.session_state["seen_grant_groups"] = seen_groups
+
+    at = AppTest.from_function(_detail_app).run()
+    assert not at.exception
+    assert at.session_state["seen_grant_groups"] == [("hr_group", "all_employees", "SELECT_ALL_USERS")]
+
+
+def test_app_cookie_session_change_overrides_stale_shared_session_and_group_filter(monkeypatch):
+    import streamlit as st
+
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_URL", "http://portal.local:8000")
+    monkeypatch.setenv("DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL", "http://localhost:8000")
+
+    old_session = "demo-session-" + ("a" * 43)
+    new_session = "demo-session-" + ("c" * 43)
+    at = AppTest.from_file("app.py", default_timeout=15)
+    at.session_state["_dd_demo_shared_session"] = old_session
+    at.session_state["_dd_demo_session_verified_at"] = 1e12
+    at.session_state["authenticated"] = True
+    at.session_state["user_groups"] = ["finance_group", "all_employees", "SELECT_ALL_USERS"]
+    at.session_state["group_filter"] = "finance_group"
+    at.session_state["_prefs_loaded"] = True
+    at.query_params["tab"] = "discovery"
+
+    class _CookieView(dict):
+        pass
+
+    monkeypatch.setattr(
+        type(st.context),
+        "cookies",
+        property(lambda _self: _CookieView({"dd_portal_session": new_session})),
+    )
+    with (
+        patch("src.demo.handoff.resolve_demo_session", side_effect=lambda s, _u: "hr" if s == new_session else "finance"),
+        patch("src.demo.handoff.pop_demo_session_theme", return_value=None),
+        patch("src.ui.cards.discovery.get_active_posts", return_value=[]),
+        patch("src.ui.cards.discovery.get_authorized_tables", return_value=pd.DataFrame()),
+    ):
+        at.run()
+
+    assert not at.exception
+    assert at.session_state["_dd_demo_shared_session"] == new_session
+    assert "hr_group" in at.session_state["user_groups"]
+    assert "finance_group" not in at.session_state["user_groups"]
+    assert "group_filter" not in at.session_state

@@ -3,6 +3,7 @@ import asyncio
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 
 from src.api import queries
 from src.api.auth import AuthenticatedUser
@@ -43,16 +44,16 @@ async def list_tables(user: AuthenticatedUser = Depends(get_current_user)):
     epoch = await redis_cache.get_cache_epoch()
     ck = redis_cache.cache_key("api_tables", epoch, groups)
     if (cached := await redis_cache.get(ck)) is not None:
-        return cached
+        return JSONResponse(content=cached)
 
     df = await asyncio.to_thread(queries.get_authorized_tables, groups)
     result = (
-        [_normalize_table_summary_row(row) for row in df.to_dict(orient="records")]
+        [TableSummary(**_normalize_table_summary_row(row)).model_dump() for row in df.to_dict(orient="records")]
         if df is not None and not df.empty
         else []
     )
     await redis_cache.set(ck, result, ttl=600)
-    return result
+    return JSONResponse(content=result)
 
 
 @router.get("/{catalog}/{schema}/{table}", response_model=TableDetail)
@@ -68,7 +69,7 @@ async def get_table(
     epoch = await redis_cache.get_cache_epoch()
     ck = redis_cache.cache_key("api_table_detail", epoch, full_name, groups)
     if (cached := await redis_cache.get(ck)) is not None:
-        return cached
+        return JSONResponse(content=cached)
 
     cols_df = await asyncio.to_thread(queries.get_table_details, full_name, groups)
     if cols_df is None:
@@ -105,4 +106,4 @@ async def get_table(
         columns=columns,
     ).model_dump()
     await redis_cache.set(ck, result, ttl=600)
-    return result
+    return JSONResponse(content=result)

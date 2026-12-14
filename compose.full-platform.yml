@@ -78,10 +78,13 @@ services:
       DUCKDB_READ_ONLY: "true"
       WRITE_BEHIND_ENABLED: "true"
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
+      DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
+      DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
       ADMIN_GROUPS: mock_admin_group,admin_group
     volumes:
       - catalog:/catalog:ro
       - dictionary-state:/data:ro
+      - demo-handoff:/demo-handoff:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
@@ -191,6 +194,7 @@ services:
     environment:
       <<: *portal-env
       PORTAL_API_URL: http://dd-portal:8000
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE: "none"
     volumes: *portal-read-volumes
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
@@ -227,8 +231,6 @@ services:
   dd-app:
     image: joint-demo-dictionary:local
     pull_policy: never
-    ports:
-      - "127.0.0.1:8501:8501"
     environment:
       <<: [*dictionary-common-env, *redis-common-env]
       DUCKDB_READ_ONLY: "true"
@@ -236,7 +238,8 @@ services:
       DUCKDB_USER_DATA_PATH: /data/dictionary.duckdb
       PORTAL_BASE_URL: http://dd-portal:8000
       DEMO_PREVIEW_CATALOG_PATH: /catalog/joint-catalog.duckdb
-      AIRGAPPED_MODE: "false"
+      AIRGAPPED_MODE: "${AIRGAPPED_MODE:-true}"
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE: "none"
       DD_DEMO_HANDOFF_PORTAL_URL: http://dd-portal:8000
       DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL: http://localhost:8000
       DD_DEMO_HANDOFF_SECRET_FILE: /demo-handoff/key
@@ -258,6 +261,30 @@ services:
       dd-redis:
         condition: service_healthy
       dd-portal:
+        condition: service_healthy
+
+  dd-web:
+    image: nginx:stable-alpine
+    user: "101:101"
+    entrypoint: ["nginx"]
+    command: ["-c", "/etc/nginx/demo.conf", "-g", "daemon off;"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    ports:
+      - "127.0.0.1:8501:8080"
+    volumes:
+      - ./deploy/demo/dictionary-nginx.conf:/etc/nginx/demo.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    depends_on:
+      dd-app:
+        condition: service_healthy
+      dd-api:
         condition: service_healthy
 
   table-data-api:
@@ -399,6 +426,7 @@ services:
       ADMIN_CONSOLE_REDIRECT_URI: http://localhost:8011/api/v1/auth/callback
       ENVIRONMENTS_CONFIG: /etc/admin-console/environments.yaml
       SNAPSHOT_DB_PATH: /var/data/snapshots/admin_console_ro.duckdb
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE: "none"
     volumes:
       - admin-console-snapshots:/var/data/snapshots:ro
       - ./compose.environments.yaml:/etc/admin-console/environments.yaml:ro

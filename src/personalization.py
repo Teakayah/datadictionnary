@@ -156,6 +156,34 @@ def _pref_load(pref_type: str, limit: int = 20) -> list[str]:
 
 def _sync_prefs_to_session() -> None:
     """Populate in-memory sets from the storage backend on first load."""
+    if not is_demo_mode() and write_behind_active():
+        try:
+            rt = get_write_behind_runtime()
+            if rt is not None:
+                uid = _user_oid()
+                rows = [
+                    r for r in rt.read_merged("user_preferences")
+                    if r.get("user_oid") == uid and r.get("table_full_name")
+                ]
+                rows.sort(key=lambda r: str(r.get("last_interacted") or ""), reverse=True)
+                bookmarks: list[str] = []
+                col_bookmarks: list[str] = []
+                recent_views: list[str] = []
+                for row in rows:
+                    ptype = row.get("pref_type")
+                    name = str(row["table_full_name"])
+                    if ptype == "bookmark" and len(bookmarks) < 20:
+                        bookmarks.append(name)
+                    elif ptype == "col_bookmark" and len(col_bookmarks) < 20:
+                        col_bookmarks.append(name)
+                    elif ptype == "recent" and len(recent_views) < 50:
+                        recent_views.append(name)
+                st.session_state.bookmarks = set(bookmarks)
+                st.session_state.col_bookmarks = set(col_bookmarks)
+                st.session_state.recent_views = recent_views
+                return
+        except Exception as exc:
+            log.warning("Could not load write-behind user preferences: %s", exc)
     st.session_state.bookmarks = set(_pref_load("bookmark"))
     st.session_state.col_bookmarks = set(_pref_load("col_bookmark"))
     st.session_state.recent_views = _pref_load("recent", limit=50)

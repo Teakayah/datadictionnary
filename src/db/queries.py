@@ -13,7 +13,10 @@ import csv
 import io
 import json
 import os
+from pathlib import Path
 import re
+import threading
+from typing import Any
 import pandas as pd
 import numpy as np
 import streamlit as st
@@ -183,7 +186,23 @@ def run_query(query, params=None, *, cache: bool = True):
             # ⚡ Bolt: Use .to_numpy() to skip index alignment overhead
             return _DEMO_TABLES[_DEMO_TABLES["full_name"].to_numpy() == fn]
 
-        return _DEMO_GRANTS.get(fn, pd.DataFrame(columns=["principal", "privilege"]))
+        grants_df = _DEMO_GRANTS.get(fn, pd.DataFrame(columns=["principal", "privilege"]))
+        caller_groups = [v for k, v in p.items() if k.startswith("grant_group_") and v]
+        if caller_groups:
+            allowed_principals = set(caller_groups) | {"SELECT_ALL_USERS"}
+            matched = [
+                row for row in grants_df.to_dict("records")
+                if row.get("principal") in allowed_principals
+            ]
+            if not any(row.get("principal") != "SELECT_ALL_USERS" for row in matched):
+                primary = next(
+                    (g for g in caller_groups if g not in {"SELECT_ALL_USERS", "all_employees", "all_employees_id"}),
+                    next((g for g in caller_groups if g != "SELECT_ALL_USERS"), ""),
+                )
+                if primary:
+                    matched.insert(0, {"principal": primary, "privilege": "SELECT"})
+            return pd.DataFrame(matched, columns=["principal", "privilege"])
+        return grants_df
 
     return _base_run_query(query, params, cache=cache)
 
@@ -199,6 +218,61 @@ _GLOSSARY_COLUMNS = [
 ]
 
 
+_PREVIEW_CONN_LOCK = threading.RLock()
+_PREVIEW_CONNS: dict[str, tuple[int, Any]] = {}
+
+
+def clear_preview_connection_cache() -> None:
+    """Close and clear all cached read-only DuckDB connections for demo previews."""
+    with _PREVIEW_CONN_LOCK:
+        entries = list(_PREVIEW_CONNS.values())
+        _PREVIEW_CONNS.clear()
+    for _, conn in entries:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _evict_preview_connection(resolved_path: str) -> None:
+    with _PREVIEW_CONN_LOCK:
+        entry = _PREVIEW_CONNS.pop(resolved_path, None)
+    if entry is not None:
+        try:
+            entry[1].close()
+        except Exception:
+            pass
+
+
+def _get_preview_connection(catalog_path: str):
+    """Return a cached read-only DuckDB connection keyed by resolved path and mtime_ns."""
+    import duckdb
+
+    resolved_obj = Path(catalog_path).resolve()
+    resolved = str(resolved_obj)
+    mtime_ns = resolved_obj.stat().st_mtime_ns
+    with _PREVIEW_CONN_LOCK:
+        cached = _PREVIEW_CONNS.get(resolved)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+        if cached is not None:
+            _PREVIEW_CONNS.pop(resolved, None)
+            try:
+                cached[1].close()
+            except Exception:
+                pass
+        while len(_PREVIEW_CONNS) >= 4:
+            _, (_, old_conn) = _PREVIEW_CONNS.popitem()
+            try:
+                old_conn.close()
+            except Exception:
+                pass
+        conn = duckdb.connect(resolved, read_only=True)
+        conn.execute("SET enable_external_access = false")
+        _PREVIEW_CONNS[resolved] = (mtime_ns, conn)
+        return conn
+
+
 def get_generated_demo_preview(
     catalog_path: str, table_full_name: str, groups: tuple[str, ...],
 ) -> pd.DataFrame | None:
@@ -212,30 +286,37 @@ def get_generated_demo_preview(
     if schema.lower() == SCHEMA_CACHE.lower():
         return None
 
-    with duckdb.connect(catalog_path, read_only=True) as conn:
-        conn.execute("SET enable_external_access = false")
-        allowed = conn.execute(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM dictionary_cache.tables_metadata m
-                JOIN dictionary_cache.permissions_cache p ON m.full_name = p.table_full_name
-                WHERE m.full_name = ? AND m.schema_name = ? AND m.table_name = ?
-                  AND list_contains(?, p.principal)
-                  AND list_contains(?, UPPER(TRIM(p.privilege)))
-            )
-            """,
-            [table_full_name, schema, table, [*groups, "SELECT_ALL_USERS"], sorted(_SELECT_PRIVILEGES)],
-        ).fetchone()[0]
-        if not allowed:
-            return None
-        has_sample = conn.execute(
-            "SELECT count(*) FROM information_schema.tables WHERE table_catalog = current_database() "
-            "AND table_schema = ? AND table_name = ? AND table_type = 'BASE TABLE'",
-            [schema, table],
-        ).fetchone()[0]
-        if not has_sample:
-            return pd.DataFrame()
-        return conn.execute("SELECT * FROM query_table(?) LIMIT 100", [f"{schema}.{table}"]).fetchdf()
+    resolved_path = str(Path(catalog_path).resolve())
+    for attempt in range(2):
+        conn = _get_preview_connection(catalog_path)
+        try:
+            with conn.cursor() as cur:
+                allowed = cur.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM dictionary_cache.tables_metadata m
+                        JOIN dictionary_cache.permissions_cache p ON m.full_name = p.table_full_name
+                        WHERE m.full_name = ? AND m.schema_name = ? AND m.table_name = ?
+                          AND list_contains(?, p.principal)
+                          AND list_contains(?, UPPER(TRIM(p.privilege)))
+                    )
+                    """,
+                    [table_full_name, schema, table, [*groups, "SELECT_ALL_USERS"], sorted(_SELECT_PRIVILEGES)],
+                ).fetchone()[0]
+                if not allowed:
+                    return None
+                try:
+                    return cur.execute(
+                        "SELECT * FROM query_table(?) LIMIT 100",
+                        [f"{schema}.{table}"],
+                    ).fetchdf()
+                except duckdb.CatalogException:
+                    return pd.DataFrame()
+        except duckdb.Error:
+            _evict_preview_connection(resolved_path)
+            if attempt == 1:
+                raise
+    return pd.DataFrame()
 
 
 def _normalize_related_tables(val) -> list[str]:

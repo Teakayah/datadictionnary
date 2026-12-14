@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -24,6 +25,18 @@ from src.ui.cards._shared import _render_empty_state
 from src.ui.css import VIS_WIDE_CSS
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_ORIG_HTTPX_POST = httpx.post
+_PREVIEW_HTTP_LOCK = threading.Lock()
+_PREVIEW_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _get_preview_http_client() -> httpx.Client:
+    """Return a shared keep-alive ``httpx.Client`` for Table Data API live previews."""
+    global _PREVIEW_HTTP_CLIENT
+    with _PREVIEW_HTTP_LOCK:
+        if _PREVIEW_HTTP_CLIENT is None or _PREVIEW_HTTP_CLIENT.is_closed:
+            _PREVIEW_HTTP_CLIENT = httpx.Client(timeout=10.0, trust_env=False)
+        return _PREVIEW_HTTP_CLIENT
 
 
 def _validate_table_metadata_inputs(description: str, steward_email: str) -> list[str]:
@@ -341,16 +354,20 @@ def _fetch_live_preview_from_table_api(
         f"{table_data_api_url.strip().rstrip('/')}/api/v1/tables/"
         f"{quote(cat, safe='')}/{quote(sch, safe='')}/{quote(tbl, safe='')}/query"
     )
-    resp = httpx.post(
-        endpoint,
-        json={"page_size": 100},
-        headers={
-            "Authorization": f"Bearer {bearer_token}",
-            "Accept": "application/json",
-        },
-        timeout=10,
-        trust_env=False,
-    )
+    headers = {
+        "Authorization": f"Bearer {bearer_token}",
+        "Accept": "application/json",
+    }
+    if httpx.post is _ORIG_HTTPX_POST:
+        resp = _get_preview_http_client().post(endpoint, json={"page_size": 100}, headers=headers)
+    else:
+        resp = httpx.post(
+            endpoint,
+            json={"page_size": 100},
+            headers=headers,
+            timeout=10,
+            trust_env=False,
+        )
     if resp.status_code in (401, 403):
         return None, "detail.unauthorized"
     if resp.status_code != 200:

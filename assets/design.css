@@ -51,15 +51,6 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     -webkit-font-smoothing: antialiased;
 }
 
-/* Smooth fade-in on rerun to prevent white flash */
-@keyframes ddFadeIn {
-    from { opacity: 0; }
-    to   { opacity: 1; }
-}
-.stApp {
-    animation: ddFadeIn 0.25s ease-out;
-}
-
 /* Remove default Streamlit top padding so our fixed header sits flush */
 [data-testid="stMainBlockContainer"] {
     padding-top: 56px !important;
