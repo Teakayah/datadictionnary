@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import re
 import concurrent.futures
 from pathlib import Path
 from databricks.sdk import WorkspaceClient
@@ -428,6 +429,20 @@ def push_business_name_overrides():
                 print(f"  ✗ {raw_full_name}.{raw_col_name}: {e}")
 
 
+_SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _quote_ident(name: str, *, allow_dotted: bool = False) -> str:
+    """Validate and backtick-quote a Unity Catalog table or column identifier."""
+    parts = [p.strip() for p in str(name or "").split(".")] if allow_dotted else [str(name or "").strip()]
+    if not parts or (allow_dotted and len(parts) > 3) or (not allow_dotted and len(parts) != 1):
+        raise ValueError(f"Invalid SQL identifier: {name!r}")
+    for part in parts:
+        if not _SAFE_IDENT_RE.match(part):
+            raise ValueError(f"Unsafe SQL identifier part: {part!r}")
+    return ".".join(f"`{part}`" for part in parts)
+
+
 def enrich_dq_from_monitoring(cursor, table_full_names: list, tag_dq: list) -> list:
     """Attempt to enrich DQ data from Lakehouse Monitoring system tables.
 
@@ -436,26 +451,28 @@ def enrich_dq_from_monitoring(cursor, table_full_names: list, tag_dq: list) -> l
     Returns a merged list deduplicated by table_full_name (monitoring wins).
     """
     monitoring_dq: dict[str, dict] = {}
-    try:
-        placeholders = ", ".join(f"'{n}'" for n in table_full_names[:200])  # cap for IN clause
-        cursor.execute(f"""
-            SELECT table_name,
-                   AVG(CASE WHEN status = 'PASS' THEN 100 WHEN status = 'FAIL' THEN 0 ELSE 50 END) AS dq_score,
-                   MAX(status) AS last_run_status,
-                   MAX(run_timestamp) AS freshness
-            FROM system.lakeformation.quality_monitors_statistics
-            WHERE table_name IN ({placeholders})
-            GROUP BY table_name
-        """)
-        for row in cursor.fetchall_as_pandas().itertuples(index=False):
-            monitoring_dq[str(row.table_name)] = {
-                "table_full_name": str(row.table_name),
-                "dq_score":        str(round(float(row.dq_score or 0))),
-                "last_run_status": str(row.last_run_status or ""),
-                "freshness":       str(row.freshness or ""),
-            }
-    except Exception as e:
-        print(f"  Lakehouse Monitoring unavailable, using tag-based DQ: {e}")
+    names = [str(n) for n in (table_full_names or [])[:200] if str(n or "").strip()]
+    if names:
+        try:
+            placeholders = ", ".join("?" for _ in names)  # cap for IN clause
+            cursor.execute(f"""
+                SELECT table_name,
+                       AVG(CASE WHEN status = 'PASS' THEN 100 WHEN status = 'FAIL' THEN 0 ELSE 50 END) AS dq_score,
+                       MAX(status) AS last_run_status,
+                       MAX(run_timestamp) AS freshness
+                FROM system.lakeformation.quality_monitors_statistics
+                WHERE table_name IN ({placeholders})
+                GROUP BY table_name
+            """, names)
+            for row in cursor.fetchall_as_pandas().itertuples(index=False):
+                monitoring_dq[str(row.table_name)] = {
+                    "table_full_name": str(row.table_name),
+                    "dq_score":        str(round(float(row.dq_score or 0))),
+                    "last_run_status": str(row.last_run_status or ""),
+                    "freshness":       str(row.freshness or ""),
+                }
+        except Exception as e:
+            print(f"  Lakehouse Monitoring unavailable, using tag-based DQ: {e}")
 
     # Merge: monitoring wins, fall back to tag-based for tables not in monitoring
     tag_dq_map = {r["table_full_name"]: r for r in (tag_dq or [])}
@@ -691,14 +708,20 @@ def sync():
             BUSINESS_NAMES_COL_DEF_EN,
             BUSINESS_NAMES_COL_DEF_FR,
         )
+        q_table = _quote_ident(BUSINESS_NAMES_TABLE, allow_dotted=True)
+        q_full = _quote_ident(BUSINESS_NAMES_COL_FULL_NAME)
+        q_name_en = _quote_ident(BUSINESS_NAMES_COL_NAME_EN)
+        q_name_fr = _quote_ident(BUSINESS_NAMES_COL_NAME_FR)
+        q_def_en = _quote_ident(BUSINESS_NAMES_COL_DEF_EN)
+        q_def_fr = _quote_ident(BUSINESS_NAMES_COL_DEF_FR)
         with get_sql_connection() as conn, conn.cursor() as cursor:
             cursor.execute(
-                f"SELECT {BUSINESS_NAMES_COL_FULL_NAME} AS full_name, "
-                f"       {BUSINESS_NAMES_COL_NAME_EN} AS name_en, "
-                f"       {BUSINESS_NAMES_COL_NAME_FR} AS name_fr, "
-                f"       {BUSINESS_NAMES_COL_DEF_EN}  AS def_en, "
-                f"       {BUSINESS_NAMES_COL_DEF_FR}  AS def_fr "
-                f"FROM {BUSINESS_NAMES_TABLE}"
+                f"SELECT {q_full} AS full_name, "
+                f"       {q_name_en} AS name_en, "
+                f"       {q_name_fr} AS name_fr, "
+                f"       {q_def_en}  AS def_en, "
+                f"       {q_def_fr}  AS def_fr "
+                f"FROM {q_table}"
             )
             bn_df = cursor.fetchall_as_pandas()
         bn_map = {

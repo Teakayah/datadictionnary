@@ -86,7 +86,7 @@ jobs:
           if [[ -z "$TABLE_REPOSITORY" && -z "$ADMIN_REPOSITORY" ]]; then
             exit 0
           fi
-          repo_pattern='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          repo_pattern='^Teakayah/(table-data-api|admin-console)$'
           if [[ ! "$TABLE_REPOSITORY" =~ $repo_pattern || ! "$ADMIN_REPOSITORY" =~ $repo_pattern ]]; then
             echo "::error::Supply both companion repositories in owner/repo form."
             exit 1

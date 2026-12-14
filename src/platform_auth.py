@@ -14,5 +14,10 @@ def browser_auth():
     if is_mock_auth_enabled():
         return None
     return configure_browser_auth(
-        "data-dictionary", TENANT_ID or "", CLIENT_ID or "", CLIENT_SECRET or "", REDIRECT_URI or "",
+        "data-dictionary",
+        TENANT_ID or "",
+        CLIENT_ID or "",
+        CLIENT_SECRET or "",
+        REDIRECT_URI or "",
+        csrf_cookie="dd_csrf_token",
     )

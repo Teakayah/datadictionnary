@@ -15,6 +15,7 @@ spec:
   failedJobsHistoryLimit: {{ default 3 .Values.cronJob.failedJobsHistoryLimit }}
   jobTemplate:
     spec:
+      activeDeadlineSeconds: 3600
       backoffLimit: {{ default 2 .Values.cronJob.backoffLimit }}
       template:
         metadata:
@@ -45,6 +46,13 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
               env:
                 - name: ENVIRONMENT
                   value: {{ .Values.environment | quote }}
@@ -53,11 +61,13 @@ spec:
                   value: {{ $v | quote }}
                 {{- end }}
                 {{- range $k, $ref := .Values.secrets }}
+                {{- if ne $k "CLIENT_SECRET" }}
                 - name: {{ $k }}
                   valueFrom:
                     secretKeyRef:
                       name: {{ $ref.name }}
                       key: {{ $ref.key }}
+                {{- end }}
                 {{- end }}
               volumeMounts:
                 - name: data-volume
@@ -70,8 +80,10 @@ spec:
               persistentVolumeClaim:
                 claimName: {{ include "platform-app.fullname" . }}
               {{- else }}
-              emptyDir: {}
+              emptyDir:
+                sizeLimit: 256Mi
               {{- end }}
             - name: tmp-dir
-              emptyDir: {}
+              emptyDir:
+                sizeLimit: 256Mi
 {{- end }}

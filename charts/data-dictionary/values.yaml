@@ -88,7 +88,10 @@ ingress:
     enabled: true
     cookieName: DD_AFFINITY
   exposeApi: true
-  privateCidrs: []
+  privateCidrs:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
   annotations: {}
 
 # ── Stateless REST API + MCP server (dd-api) ──────────────────────────────────

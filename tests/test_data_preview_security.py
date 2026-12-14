@@ -239,7 +239,7 @@ def test_render_data_sample_prod_403_returns_unauthorized(monkeypatch):
         from src.ui.cards.detail import render_data_sample
 
         st.session_state["user_groups"] = ["finance_group"]
-        st.session_state["auth_token"] = {"access_token": "tok"}
+        st.session_state["table_api_token"] = "tok"
         render_data_sample("main.fin.select_ok")
 
     mock_resp = MagicMock()
@@ -265,7 +265,7 @@ def test_render_data_sample_blocks_http_table_data_api_in_production(monkeypatch
         from src.ui.cards.detail import render_data_sample
 
         st.session_state["user_groups"] = ["finance_group"]
-        st.session_state["auth_token"] = {"access_token": "tok"}
+        st.session_state["table_api_token"] = "tok"
         render_data_sample("main.fin.select_ok")
 
     with patch("src.ui.cards.detail.get_select_authorized_table_names", return_value={"main.fin.select_ok"}), \

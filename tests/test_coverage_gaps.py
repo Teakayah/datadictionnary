@@ -161,9 +161,13 @@ def test_table_api_section_deprecated_short_and_submit_paths(monkeypatch: pytest
         return httpx.Response(201, json={"dataset_id": f"{json['catalog']}.{json['schema']}.{json['table']}"}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(httpx, "post", _post_ok)
-    # Cover get_caller_table_api_token fallback when auth_token is string or absent
+    # Cover get_caller_table_api_token: generic auth_token allowed only in dev mock mode
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
     monkeypatch.setattr(table_api_client.st, "session_state", {"auth_token": "plain-tok"})
     assert table_api_client.get_caller_table_api_token() == "plain-tok"
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "false")
+    assert table_api_client.get_caller_table_api_token() is None
     monkeypatch.setattr(table_api_client.st, "session_state", {})
     assert table_api_client.get_caller_table_api_token() is None
 

@@ -111,6 +111,13 @@ spec:
             - name: redis
               containerPort: {{ default 6379 .Values.redis.port }}
               protocol: TCP
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: {{ .Values.securityContext.readOnlyRootFilesystem | default true }}
@@ -137,7 +144,7 @@ spec:
             exec:
               {{- if and .Values.redis.tls .Values.redis.tls.enabled }}
               {{- $caFile := .Values.redis.tls.caFilename | default "ca.crt" }}
-              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --tls --cacert /etc/redis/tls/{{ $caFile }} -p {{ default 6379 .Values.redis.port }} ping | grep PONG"]
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --tls --cacert \"/etc/redis/tls/{{ $caFile }}\" -p {{ default 6379 .Values.redis.port }} ping | grep PONG"]
               {{- else }}
               command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep PONG"]
               {{- end }}
@@ -149,7 +156,8 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "data-dictionary.redisFullname" . }}-data
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 256Mi
         {{- if and .Values.redis.tls .Values.redis.tls.enabled .Values.redis.tls.existingSecret }}
         - name: redis-tls
           secret:

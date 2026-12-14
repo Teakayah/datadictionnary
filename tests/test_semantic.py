@@ -320,5 +320,6 @@ def test_semantic_search_load_vss_fails_but_install_succeeds():
 
                     res = semantic_search("query")
                     assert res == ["cat.sch.tab1"]
-                    # Called with LOAD vss (fails), INSTALL vss, LOAD vss, SELECT ...
-                    assert mock_run_query.call_count == 4
+                    # Called only with LOAD vss (fails open without runtime INSTALL vss) and SELECT ...
+                    assert mock_run_query.call_count == 2
+                    assert all(call.args[0] != "INSTALL vss" for call in mock_run_query.call_args_list)

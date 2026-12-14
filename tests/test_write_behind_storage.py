@@ -560,6 +560,15 @@ def test_platform_auth_and_browser_auth_router_and_hmac_claims(monkeypatch):
     fake_ba.login.return_value = RedirectResponse("https://login.example.com/auth", status_code=302)
     fake_ba.callback.return_value = RedirectResponse("/?table=cat.sch.t1", status_code=303)
 
+    def _fake_sign_out(req, resp):
+        sid = req.cookies.get("dd-session", "")
+        if sid:
+            fake_ba.manager.delete_session(sid)
+        resp.delete_cookie("dd-session", path="/", httponly=True, samesite="lax")
+        return "https://login.example.com/logout"
+
+    fake_ba.sign_out.side_effect = _fake_sign_out
+
     with patch("platform_core.browser_auth.configure_browser_auth", return_value=fake_ba) as mock_cfg:
         ba = pa_mod.browser_auth()
         assert ba is fake_ba

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import streamlit as st
+import html as _html
 import os
 from urllib.parse import urlencode
 
@@ -147,11 +148,11 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
         _unauth_title = format_brand_title(t("common.app_title"), _unauth_profile)
         _unauth_theme = get_theme_mode(_unauth_profile)
         st.html(f'''
-<div class="dd-header" data-theme="{_unauth_theme}">
+<div class="dd-header" data-theme="{_html.escape(str(_unauth_theme), quote=True)}">
   <div class="dd-header-inner">
     <span class="dd-logo-link">
       {LOGO_MARK_SVG}
-      <span class="dd-logo-text">{_unauth_title}</span>
+      <span class="dd-logo-text">{_html.escape(str(_unauth_title))}</span>
       <span class="dd-pill">{t("common.beta")}</span>
     </span>
   </div>

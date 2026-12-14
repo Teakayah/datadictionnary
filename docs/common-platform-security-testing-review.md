@@ -124,3 +124,9 @@ The following checks could not be executed in the local sandbox and must complet
    - Live Databricks SQL warehouse execution with Unity Catalog row filters and column masks.
    - Live Azure APIM gateway import (`openapi-import.yaml` + `policy-table-data-api.xml`) and Developer Portal sign-in.
    - Live Kubernetes cluster rollout (`helm install` / `upgrade` / `rollback`), Redis HA failover, and digest-pinned image verification.
+
+---
+
+## 7. Follow-Up December 2026 Vulnerability Scan & Hardening Addendum
+
+An updated five-repository security audit and remediation pass was completed on `2026-12-14` on `feat/common-platform`. See [December 2026 Vulnerability Scan & Remediation Report](security/vulnerability-scan-and-remediation-2026-12.md) for the full High/Medium/Low finding register, regression test additions, and remaining CI operational follow-ups (external GitHub Action SHA pinning and connected PyPI `pip-audit --strict`).

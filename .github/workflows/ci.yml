@@ -42,6 +42,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -88,8 +89,7 @@ jobs:
 
       - name: Validate values presets against values.schema.json
         run: |
-          python -m pip install --upgrade pip
-          pip install pyyaml jsonschema
+          pip install -c ../data-platform-common/constraints/platform-constraints.txt pyyaml jsonschema
           python - <<'PY'
           import copy, json
           from pathlib import Path
@@ -164,6 +164,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Validate Compose configurations
         run: |

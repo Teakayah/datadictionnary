@@ -1,6 +1,6 @@
 """Dictionary's browser login and callback, routed on the Streamlit origin."""
 
-import os
+import json
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -38,18 +38,6 @@ def logout(request: Request):
     auth = browser_auth()
     if auth is None:
         raise HTTPException(404)
-    sid = request.cookies.get(auth.session_cookie, "")
-    if sid:
-        auth.manager.delete_session(sid)
     resp = JSONResponse({"status": "signed_out"})
-    secure_cookie = getattr(auth, "secure_cookies", None)
-    if not isinstance(secure_cookie, bool):
-        secure_cookie = os.getenv("ENVIRONMENT", "production").lower() != "development"
-    resp.delete_cookie(
-        key=auth.session_cookie,
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=secure_cookie,
-    )
+    auth.sign_out(request, resp)
     return resp

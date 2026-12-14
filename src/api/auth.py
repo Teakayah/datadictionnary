@@ -18,11 +18,17 @@ from platform_core.auth import (
     AuthError,
     AuthorizationError,
     EntraJWTValidator,
+    IdentityProviderUnavailable,
 )
 from platform_core.config import is_mock_auth_enabled
 from platform_core.http_client import create_async_client
 
-from src.cache.redis_cache import cache_key, get as rcache_get, set as rcache_set
+from src.cache.redis_cache import (
+    cache_key,
+    get as rcache_get,
+    get_cache_epoch,
+    set as rcache_set,
+)
 from src.config import CLIENT_ID, CLIENT_SECRET, TENANT_ID
 from src.demo.personas import DEMO_PERSONAS
 
@@ -192,9 +198,14 @@ async def validate_token(token: str) -> AuthenticatedUser:
     validator = _get_validator(tenant_id, audience)
     try:
         claims = await validator.decode_access_token(token)
+    except IdentityProviderUnavailable:
+        raise
     except (AuthError, AuthorizationError) as exc:
         logger.warning("JWT validation failed (possible attack or expiry): %s", exc)
         raise ValueError(f"Invalid token: {exc}") from exc
+
+    if claims.get("nonce"):
+        raise ValueError("OIDC ID tokens are not accepted as API access tokens")
 
     if os.getenv("PLATFORM_AUTH_ENABLED", "").lower() == "true":
         scope = os.getenv("PLATFORM_AUTH_API_SCOPE", "Dictionary.Access")
@@ -214,8 +225,11 @@ async def validate_token(token: str) -> AuthenticatedUser:
     # Groups inline in token (< ~150 groups)
     groups: list[str] = list(claims.get("groups") or [])
 
-    # Overage: Entra omits the groups claim and signals via _claim_names
-    if not groups and "groups" in (claims.get("_claim_names") or {}):
+    # Overage: Entra omits the groups claim and signals via _claim_names or hasgroups
+    if not groups and (
+        "groups" in (claims.get("_claim_names") or {})
+        or bool(claims.get("hasgroups"))
+    ):
         groups = await _fetch_groups_graph(token, oid)
 
     roles = _extract_roles(claims, groups)
@@ -240,7 +254,8 @@ async def _fetch_groups_graph(access_token: str, user_oid: str) -> list[str]:
     pagination with strict origin validation and fails closed without caching
     errors on any failure.
     """
-    ck = cache_key("api_groups", user_oid) if user_oid else ""
+    epoch = await get_cache_epoch()
+    ck = cache_key("api_groups", epoch, user_oid) if user_oid else ""
     if ck:
         cached = await rcache_get(ck)
         if cached is not None:

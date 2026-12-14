@@ -120,16 +120,12 @@ def semantic_search(query: str, top_n: int = 10) -> List[str]:
         return []
 
     try:
-        # 2. Try to load VSS extension
+        # 2. Try to load pre-cached VSS extension (never download at runtime)
         try:
             run_query("LOAD vss")
-        except Exception:
-            try:
-                run_query("INSTALL vss")
-                run_query("LOAD vss")
-            except Exception as ex:
-                logging.warning("Could not load vss extension: %s", ex)
-                # We can still proceed, some DuckDB versions/setups might have cosine similarity built-in
+        except Exception as ex:
+            logging.warning("Could not load vss extension: %s", ex)
+            # We can still proceed, some DuckDB versions/setups might have cosine similarity built-in
 
         # 3. Retrieve embedding using get_embedding_engine()
         engine = get_embedding_engine()

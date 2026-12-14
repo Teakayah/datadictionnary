@@ -288,6 +288,11 @@ msg   = t("search.results_count", count=n) # "{count} results" → "42 results"<
   <li>A <code>NetworkPolicy</code> restricting ingress to the ingress controller namespace and egress to HTTPS (443) and Redis (6379) only.</li>
 </ul>
 See <a href="DEPLOYMENT.html"><code>DEPLOYMENT.md</code></a> for the full operations runbook, <a href="runbook-sync-worker.html"><code>docs/runbooks/sync-worker.md</code></a> for the daemon's operational behaviour, and <a href="runbook-secret-rotation.html"><code>docs/runbooks/secret-rotation.md</code></a> for credential rotation procedures.
+<hr>
+</section>
+<section class="section" id="optional-discovery-to-api-integration-table-data-api-url">
+<h2>Optional Discovery-to-API integration (<code>TABLE_DATA_API_URL</code>)</h2>
+<p>When <code>TABLE_DATA_API_URL</code> is configured, <a href="src/services/table_api_client.py">src/services/table_api_client.py</a> wraps <code>platform_core.table_api_client</code> (60 s in-memory TTL cache isolated per caller bearer token via <code>get_caller_table_api_token()</code>) so <code>src/pages/catalog.py</code> and <code>src/pages/search.py</code> display approved Table Data API capabilities and quickstart snippets without blocking reruns, while restricting <strong>Request API Publication</strong> to callers holding <code>SELECT</code> / <code>ALL PRIVILEGES</code> / <code>OWNER</code> grants in <code>permissions_cache</code> (excluding <code>BROWSE</code>-only grants).</p>
 </section>
       <footer class="site-footer">
         <p>Data Dictionary · Documented by Data Engineering</p>

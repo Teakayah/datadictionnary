@@ -119,7 +119,7 @@ def _send_email_notification(
     msg["To"] = ", ".join(safe_recipients)
 
     try:
-        with smtplib.SMTP(smtp_host, int(os.getenv("SMTP_PORT", "587"))) as s:
+        with smtplib.SMTP(smtp_host, int(os.getenv("SMTP_PORT", "587")), timeout=15) as s:
             s.starttls()
             s.login(os.getenv("SMTP_USER", ""), os.getenv("SMTP_PASSWORD", ""))
             s.sendmail(msg["From"], safe_recipients, msg.as_string())

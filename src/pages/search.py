@@ -170,7 +170,7 @@ def _render_detail_header(row: _pd.Series, full_name: str) -> None:
     ext_text = _html.escape(str(t("table.open_in_databricks")))
     ext_link = (
         f'<a href="https://{host}/explore/data/{quote(cat)}/{quote(sch)}/{quote(tbl)}" '
-        f'target="_blank" class="dd-link-external">{ext_text} ↗</a>'
+        f'target="_blank" rel="noopener noreferrer" class="dd-link-external">{ext_text} ↗</a>'
         if host else ""
     )
 

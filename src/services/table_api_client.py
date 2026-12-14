@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from typing import Any
+import os
 
 import streamlit as st
+from platform_core.config import is_mock_auth_enabled
 from platform_core.table_api_client import (
     build_consumer_snippets,
     clear_published_apis_cache,
@@ -26,18 +28,50 @@ __all__ = [
 
 
 def get_caller_table_api_token() -> str | None:
-    """Return the signed-in caller's Entra bearer token from Streamlit session state if available."""
+    """Return a Table-API-scoped Entra bearer token for the signed-in caller.
+
+    Outside mock-auth development mode, generic OIDC / Graph ``auth_token``
+    values are never forwarded to ``table-data-api``.
+    """
     try:
-        explicit = st.session_state.get("table_api_token") or st.session_state.get("access_token")
+        explicit = st.session_state.get("table_api_token")
         if isinstance(explicit, str) and explicit.strip():
             return explicit.strip()
-        auth_tok = st.session_state.get("auth_token")
-        if isinstance(auth_tok, dict):
-            access_tok = auth_tok.get("access_token")
-            if isinstance(access_tok, str) and access_tok.strip():
-                return access_tok.strip()
-        elif isinstance(auth_tok, str) and auth_tok.strip():
-            return auth_tok.strip()
+
+        from src.platform_auth import browser_auth  # noqa: PLC0415
+
+        auth = browser_auth()
+        scope = (
+            os.getenv("PLATFORM_AUTH_TABLE_API_SCOPE", "").strip()
+            or os.getenv("PLATFORM_AUTH_TABLE_SCOPE", "").strip()
+        )
+        if auth is not None and scope:
+            sid = ""
+            try:
+                sid = st.context.cookies.get(auth.session_cookie, "")
+            except Exception:
+                sid = ""
+            if not sid:
+                raw_sid = st.session_state.get("_dd_msal_session_id")
+                sid = raw_sid if isinstance(raw_sid, str) else ""
+            if sid:
+                result = auth.manager.acquire_token_silent(sid, (scope,))
+                if isinstance(result, dict):
+                    tok = str(result.get("access_token") or "").strip()
+                    if tok:
+                        return tok
+
+        if is_mock_auth_enabled():
+            mock_alt = st.session_state.get("access_token")
+            if isinstance(mock_alt, str) and mock_alt.strip():
+                return mock_alt.strip()
+            auth_tok = st.session_state.get("auth_token")
+            if isinstance(auth_tok, dict):
+                access_tok = auth_tok.get("access_token")
+                if isinstance(access_tok, str) and access_tok.strip():
+                    return access_tok.strip()
+            elif isinstance(auth_tok, str) and auth_tok.strip():
+                return auth_tok.strip()
     except Exception:
         return None
     return None

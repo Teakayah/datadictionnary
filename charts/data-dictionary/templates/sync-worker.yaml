@@ -1,4 +1,12 @@
 {{- if .Values.syncWorker.enabled }}
-{{- $ctx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "sync-worker" "image" .Values.image "command" (list "python" "-m" "src.sync.daemon") -}}
+{{- $vals := deepCopy .Values -}}
+{{- $workerSecrets := dict -}}
+{{- range $k, $ref := .Values.secrets -}}
+{{- if ne $k "CLIENT_SECRET" -}}
+{{- $_ := set $workerSecrets $k $ref -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $vals "secrets" $workerSecrets -}}
+{{- $ctx := dict "Chart" .Chart "Release" .Release "Values" $vals "Capabilities" .Capabilities "Template" .Template "component" "sync-worker" "image" .Values.image "command" (list "python" "-m" "src.sync.daemon") -}}
 {{- include "platform-app.deployment" $ctx }}
 {{- end }}

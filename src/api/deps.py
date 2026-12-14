@@ -3,6 +3,7 @@ import logging
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from platform_core.auth import IdentityProviderUnavailable
 
 from src.api.auth import AuthenticatedUser, validate_token
 
@@ -31,6 +32,12 @@ async def get_current_user(
     """
     try:
         return await validate_token(creds.credentials)
+    except IdentityProviderUnavailable as exc:
+        logger.warning("Identity provider unavailable during token validation: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Identity provider temporarily unavailable",
+        ) from exc
     except RuntimeError as exc:
         # Misconfiguration — surface as 500 so operators see the error in logs,
         # not as a generic 401 that looks like a client problem.

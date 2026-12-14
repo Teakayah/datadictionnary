@@ -34,27 +34,28 @@ COPY --from=builder /install /usr/local
 
 # Create non-root user (UID/GID 10001 matches Kubernetes pod securityContext)
 RUN groupadd --gid 10001 appuser \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /bin/bash appuser
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser
 
 # Create app, data, and shared DuckDB extension directories
+# Keep /app owned by root:root (read-only code) and only allow appuser write access to writable mount points.
 RUN mkdir -p /app /data /demo-handoff /opt/duckdb_extensions \
-    && chown appuser:appuser /app /data /demo-handoff /opt/duckdb_extensions
+    && chown 10001:10001 /data /demo-handoff /opt/duckdb_extensions
 
 WORKDIR /app
 
-# Copy application source
-COPY --chown=appuser:appuser app.py         ./app.py
-COPY --chown=appuser:appuser src/           ./src/
-COPY --chown=appuser:appuser scripts/       ./scripts/
-COPY --chown=appuser:appuser locale/        ./locale/
-COPY --chown=appuser:appuser assets/        ./assets/
-COPY --chown=appuser:appuser design_system/ ./design_system/
-COPY --chown=appuser:appuser .streamlit/    ./.streamlit/
+# Copy application source owned by root:root (immutable at runtime)
+COPY app.py         ./app.py
+COPY src/           ./src/
+COPY scripts/       ./scripts/
+COPY locale/        ./locale/
+COPY assets/        ./assets/
+COPY design_system/ ./design_system/
+COPY .streamlit/    ./.streamlit/
 
 ENV HOME=/tmp \
     DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb_extensions
 
-USER appuser
+USER 10001:10001
 
 # Pre-cache the DuckDB vss extension for offline usage under readOnlyRootFilesystem
 RUN python -c "import duckdb; con = duckdb.connect(':memory:', config={'extension_directory': '/opt/duckdb_extensions'}); con.execute('INSTALL vss;')" \

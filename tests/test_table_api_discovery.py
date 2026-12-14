@@ -131,5 +131,11 @@ def test_select_grant_guardrail_and_session_token_extraction(monkeypatch: pytest
     assert _user_has_select_grant(pd.DataFrame([{"principal": "g1", "privilege": "SELECT"}])) is True
     assert _user_has_select_grant(pd.DataFrame([{"principal": "g1", "privilege": "ALL PRIVILEGES"}])) is True
 
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "true")
     monkeypatch.setattr(dd_client.st, "session_state", {"auth_token": {"access_token": "msal-tok-123"}})
     assert get_caller_table_api_token() == "msal-tok-123"
+    monkeypatch.setenv("ENABLE_MOCK_AUTH", "false")
+    assert get_caller_table_api_token() is None
+    monkeypatch.setattr(dd_client.st, "session_state", {"table_api_token": "scoped-api-tok"})
+    assert get_caller_table_api_token() == "scoped-api-tok"

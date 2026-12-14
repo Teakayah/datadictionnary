@@ -983,11 +983,23 @@ async def flush_groups_cache(
         tenant_id = get_tenant_id()
         if tenant_id:
             try:
-                client = await redis_cache._get_client()
+                redis_url = os.getenv("REDIS_URL", "").strip()
+                allow_mem = env == "development" or "PYTEST_CURRENT_TEST" in os.environ
+                client = get_redis_client(
+                    redis_url or None,
+                    allow_in_memory_fallback=allow_mem,
+                    password=os.getenv("REDIS_PASSWORD") or None,
+                    ssl_ca_certs=os.getenv("REDIS_TLS_CA_FILE") or None,
+                )
                 if client is not None and hasattr(client, "incr"):
                     flush_entra_groups_cache(client, tenant_id, oid=target_oid)
             except Exception as exc:
-                logger.debug("Shared Entra groups flush skipped: %s", exc)
+                logger.warning("Shared Entra groups flush failed: %s", exc)
         if target_oid:
-            await redis_cache.delete(redis_cache.cache_key("api_groups", target_oid))
+            try:
+                epoch = await redis_cache.get_cache_epoch()
+                await redis_cache.delete(redis_cache.cache_key("api_groups", epoch, target_oid))
+                await redis_cache.delete(redis_cache.cache_key("api_groups", target_oid))
+            except Exception as exc:
+                logger.warning("Targeted API groups cache delete failed for %s: %s", target_oid, exc)
     return res["body"]

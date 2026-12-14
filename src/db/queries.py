@@ -17,6 +17,7 @@ import re
 import pandas as pd
 import numpy as np
 import streamlit as st
+from platform_core.admin import sanitize_csv_cell
 from src.i18n import get_current_locale
 import logging
 from src.config import is_demo_mode, CATALOG_CACHE, SCHEMA_CACHE
@@ -964,6 +965,12 @@ def export_schema_to_csv(cols: pd.DataFrame, col_overrides: dict) -> str:
             biz_name = override.get("business_name", "")
             biz_def = override.get("definition", "")
 
-            writer.writerow([cname, biz_name, ctype, ccomment, biz_def])
+            writer.writerow([
+                sanitize_csv_cell(cname),
+                sanitize_csv_cell(biz_name),
+                sanitize_csv_cell(ctype),
+                sanitize_csv_cell(ccomment),
+                sanitize_csv_cell(biz_def),
+            ])
 
     return output.getvalue()
