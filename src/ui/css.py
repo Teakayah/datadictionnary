@@ -18,6 +18,7 @@ Public API:
 """
 
 from pathlib import Path
+from functools import lru_cache
 import copy
 import logging
 import os
@@ -221,21 +222,24 @@ _DARK_SURFACE_OVERRIDES = """
 """
 
 
-def build_brand_theme_css(profile: dict, theme_mode: str) -> str:
-    """Build dynamic CSS custom properties for Light, Dark, or System mode via ``platform_ui``."""
-    light_tokens = _sanitize_tokens(profile.get("light_tokens"), DEFAULT_LIGHT_TOKENS)
-    dark_tokens = _sanitize_tokens(profile.get("dark_tokens"), DEFAULT_DARK_TOKENS)
+@lru_cache(maxsize=16)
+def _cached_brand_theme_css(
+    theme_mode: str,
+    airgapped: bool,
+    light_items: tuple[tuple[str, str], ...],
+    dark_items: tuple[tuple[str, str], ...],
+) -> str:
+    light_tokens = dict(light_items)
+    dark_tokens = dict(dark_items)
     sanitized_profile = {
         **DEFAULT_BRAND_PROFILE,
-        **(profile or {}),
         "light_tokens": light_tokens,
         "dark_tokens": dark_tokens,
     }
-
     platform_css = _platform_build_theme_css(
         sanitized_profile,
         theme_mode=theme_mode,
-        airgapped=is_airgapped_mode(),
+        airgapped=airgapped,
     )
     platform_css = _STYLE_WRAPPER_RE.sub("", platform_css)
 
@@ -257,12 +261,29 @@ def build_brand_theme_css(profile: dict, theme_mode: str) -> str:
     return f"{platform_css}\n{extra_css}"
 
 
-def _get_base_css() -> str:
-    """Return base design CSS, stripping external Google Fonts when AIRGAPPED_MODE=true."""
-    if not is_airgapped_mode():
+def build_brand_theme_css(profile: dict, theme_mode: str) -> str:
+    """Build dynamic CSS custom properties for Light, Dark, or System mode via ``platform_ui``."""
+    light_tokens = _sanitize_tokens(profile.get("light_tokens"), DEFAULT_LIGHT_TOKENS)
+    dark_tokens = _sanitize_tokens(profile.get("dark_tokens"), DEFAULT_DARK_TOKENS)
+    return _cached_brand_theme_css(
+        theme_mode,
+        is_airgapped_mode(),
+        tuple(sorted(light_tokens.items())),
+        tuple(sorted(dark_tokens.items())),
+    )
+
+
+@lru_cache(maxsize=4)
+def _cached_base_css(airgapped: bool) -> str:
+    if not airgapped:
         return DESIGN_CSS
     stripped = _GOOGLE_FONTS_RE.sub("", DESIGN_CSS)
     return f"{stripped}\n{_LOCAL_FONTS_CSS}"
+
+
+def _get_base_css() -> str:
+    """Return base design CSS, stripping external Google Fonts when AIRGAPPED_MODE=true."""
+    return _cached_base_css(is_airgapped_mode())
 
 
 def render_css() -> None:
@@ -328,27 +349,21 @@ def render_css() -> None:
         _patch_el
         + _patch_btn_el
         + _patch_sel_el
-        + "try{if(!win.__ddCssObserver){win.__ddCssObserver=new (win.MutationObserver)(function(ms){"
-        "ms.forEach(function(m){"
-        "if(m.type==='attributes'&&m.target&&m.target.nodeType===1){"
-        "if(m.target.hasAttribute('aria-haspopup')){_p(m.target);}}"
-        "m.addedNodes&&m.addedNodes.forEach(function(n){"
-        "if(n.nodeType!==1)return;"
-        "if(n.matches&&n.matches('div[aria-haspopup]'))_p(n);"
-        "if(n.matches&&n.matches('button'))_pb(n);"
-        "if(n.matches&&n.matches('[data-testid=\"stSelectbox\"] [data-baseweb=\"select\"] [value]'))_ps(n);"
-        "n.querySelectorAll&&n.querySelectorAll('div[aria-haspopup]').forEach(_p);"
-        "n.querySelectorAll&&n.querySelectorAll('button').forEach(_pb);"
-        "n.querySelectorAll&&n.querySelectorAll('[data-testid=\"stSelectbox\"] [data-baseweb=\"select\"] [value]').forEach(_ps);"
-        "});})"
+        + "try{if(!win.__ddCssObserver){"
+        "var __ddCssPending=false;"
+        "var _runCssPatch=function(){__ddCssPending=false;"
+        "doc.querySelectorAll('div[aria-haspopup]').forEach(_p);"
+        "doc.querySelectorAll('button:not([aria-label])').forEach(_pb);"
+        "doc.querySelectorAll('[data-testid=\"stSelectbox\"] [data-baseweb=\"select\"] [value]').forEach(_ps);};"
+        "var _scheduleCssPatch=function(){if(__ddCssPending)return;__ddCssPending=true;"
+        "if(typeof win.requestAnimationFrame==='function'){win.requestAnimationFrame(_runCssPatch);}"
+        "else{win.setTimeout(_runCssPatch,50);}};"
+        "win.__ddCssObserver=new (win.MutationObserver)(function(ms){"
+        "for(var i=0;i<ms.length;i++){var m=ms[i];"
+        "if((m.addedNodes&&m.addedNodes.length)||m.type==='attributes'){_scheduleCssPatch();break;}}"
         "});win.__ddCssObserver.observe(doc.body,{childList:true,subtree:true,"
         "attributes:true,attributeFilter:['aria-haspopup']});}"
         "}catch(e){}"
-    )
-    _polling_js = (
-        "var ticks=0;var iv=win.setInterval(function(){"
-        + _patch_now
-        + "if(++ticks>=20)win.clearInterval(iv);},250);"
     )
 
     components.html(
@@ -357,7 +372,6 @@ def render_css() -> None:
         "var doc=win.document;if(!doc||!doc.body)return;"
         + _patch_now
         + _observer_js
-        + _polling_js
         + "})();</script>",
         height=0,
     )

@@ -94,7 +94,7 @@ def _handle_sign_out() -> None:
     if session:
         revoke_demo_session(session, os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip())
         st.session_state["_dd_demo_signed_out"] = session
-    for key in ("_dd_portal_theme_synced", "_platform_theme_explicit", "_platform_theme_sync_cookie"):
+    for key in ("_dd_portal_theme_synced", "_platform_theme_explicit", "_platform_theme_sync_cookie", "_dd_demo_session_verified_at"):
         st.session_state.pop(key, None)
     sign_out()
 
@@ -204,12 +204,21 @@ def _inject_wiring_js(
         // Initial wire
         setTimeout(wire, 150);
 
-        // Guard MutationObserver registration across Streamlit reruns
+        // Guard MutationObserver registration across Streamlit reruns (coalesced via rAF)
         parentWin.__ddHeaderWire = wire;
         if (!window.__ddHeaderObserver && !parentWin.__ddHeaderObserver) {{
-            const observer = new parentWin.MutationObserver(() => {{
-                if (parentWin.__ddHeaderWire) parentWin.__ddHeaderWire();
-            }});
+            let __ddWirePending = false;
+            const scheduleWire = () => {{
+                if (__ddWirePending) return;
+                __ddWirePending = true;
+                const raf = parentWin.requestAnimationFrame || window.requestAnimationFrame;
+                if (typeof raf === 'function') {{
+                    raf(() => {{ __ddWirePending = false; if (parentWin.__ddHeaderWire) parentWin.__ddHeaderWire(); }});
+                }} else {{
+                    setTimeout(() => {{ __ddWirePending = false; if (parentWin.__ddHeaderWire) parentWin.__ddHeaderWire(); }}, 50);
+                }}
+            }};
+            const observer = new parentWin.MutationObserver(scheduleWire);
             observer.observe(parentDoc.body, {{childList: true, subtree: true}});
             window.__ddHeaderObserver = observer;
             parentWin.__ddHeaderObserver = observer;

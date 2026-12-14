@@ -657,7 +657,11 @@ def _render_detail_lineage_and_related(row: _pd.Series, full_name: str, query_gr
 def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -> None:
     """Render the two-column table detail panel (main + side)."""
     caller_token = get_caller_table_api_token()
-    published_map = fetch_authorized_published_apis(bearer_token=caller_token)
+    published_map = fetch_authorized_published_apis(
+        bearer_token=caller_token,
+        require_token=True,
+        error_ttl_seconds=15.0,
+    )
     grants = _load_detail_grants(full_name, query_groups)
     has_select = _user_has_select_grant(grants)
     col_main, col_side = st.columns([7, 5], gap="large")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import streamlit as st
 import html as _html
 import os
+import time
 from urllib.parse import urlencode
 
 from pathlib import Path
@@ -88,7 +89,22 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
     if _browser_session == st.session_state.get("_dd_demo_signed_out"):
         _browser_session = ""
     _has_handoff = _handoff_url and "demo_handoff" in st.query_params
-    _shared_persona = resolve_demo_session(_browser_session, _handoff_url) if _browser_session and not _has_handoff else None
+    _now_mono = time.monotonic()
+    _already_verified = bool(
+        _browser_session
+        and not _has_handoff
+        and st.session_state.get("authenticated")
+        and st.session_state.get("_dd_demo_shared_session") == _browser_session
+        and (_now_mono - float(st.session_state.get("_dd_demo_session_verified_at") or 0.0)) < 30.0
+    )
+    if _already_verified:
+        _shared_persona = None
+    else:
+        _shared_persona = (
+            resolve_demo_session(_browser_session, _handoff_url)
+            if _browser_session and not _has_handoff
+            else None
+        )
     _portal_theme: str | None = None
     if _has_handoff:
         _handoff_code = st.query_params["demo_handoff"]
@@ -102,15 +118,18 @@ if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
             apply_demo_persona(_persona_id)
             if _shared_session:
                 st.session_state["_dd_demo_shared_session"] = _shared_session
+                st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
                 _portal_theme = pop_demo_session_theme(_shared_session)
             st.query_params.from_dict({"table": _handoff_table} if _handoff_table else {})
     elif _shared_persona:
         _portal_theme = pop_demo_session_theme(_browser_session)
+        st.session_state["_dd_demo_session_verified_at"] = time.monotonic()
         if st.session_state.get("_dd_demo_shared_session") != _browser_session:
             sign_out(clear_query_params=False)
             apply_demo_persona(_shared_persona)
             st.session_state["_dd_demo_shared_session"] = _browser_session
-    elif st.session_state.get("_dd_demo_shared_session"):
+    elif not _already_verified and st.session_state.get("_dd_demo_shared_session"):
+        st.session_state.pop("_dd_demo_session_verified_at", None)
         sign_out(clear_query_params=False)
 
     if (

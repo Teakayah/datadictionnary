@@ -56,7 +56,11 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
             _schemas_by_cat[c].add(s)
 
         # Simple Tree Implementation using Streamlit expanders
-        published_apis = fetch_authorized_published_apis(bearer_token=get_caller_table_api_token())
+        published_apis = fetch_authorized_published_apis(
+            bearer_token=get_caller_table_api_token(),
+            require_token=True,
+            error_ttl_seconds=15.0,
+        )
         for cat in catalogs:
             with st.expander(f"{cat}", expanded=False):
                 schemas = sorted(_schemas_by_cat.get(cat, set()))
