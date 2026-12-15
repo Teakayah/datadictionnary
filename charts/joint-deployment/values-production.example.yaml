@@ -1,5 +1,5 @@
 # Copy to your release values and populate both repositories and image digests.
-# Provision the named Kubernetes Secrets and the Portal ConfigMap beforehand.
+# Provision the named Kubernetes Secrets and CA bundles beforehand.
 profile: production
 
 data-dictionary:
@@ -12,21 +12,36 @@ data-dictionary:
     digest: ""
   persistence:
     storageClassName: ""
-  config:
-    REDIRECT_URI: https://data.example.org/dictionary/
-    ALLOWED_ORIGINS: https://data.example.org
-
-data-portal:
-  image:
-    repository: ghcr.io/teakayah/dataportal
-    digest: ""
-  configMap:
-    name: dd-portal-config
-  secrets:
-    name: dd-portal-secrets
-  app:
-    allowedOrigins: [https://data.example.org]
   ingress:
-    host: data.example.org
+    host: dictionary.example.org
     tls:
       secretName: dd-tls-cert
+  networkPolicy:
+    apiClients:
+      - {name: platform-app, component: app}
+      - {name: platform-app, component: api}
+  config:
+    REDIRECT_URI: https://dictionary.example.org/api/v1/auth/callback
+    ALLOWED_ORIGINS: https://dictionary.example.org
+
+data-portal:
+  platform-app:
+    environment: production
+    auth:
+      enableMockAuth: false
+      apiAudience: api://replace-with-shared-audience
+    image:
+      repository: ghcr.io/teakayah/dataportal
+      digest: ""
+    config:
+      DD_API_URL: https://dd-api:8080
+      DD_APP_URL: https://dictionary.example.org
+      ALLOWED_ORIGINS: https://data.example.org
+      REDIRECT_URI: https://data.example.org/api/v1/auth/callback
+    networkPolicy:
+      apiTargets:
+        - {name: data-dictionary, port: 8080, components: [app, api]}
+    ingress:
+      host: data.example.org
+      tls:
+        secretName: portal-tls-cert

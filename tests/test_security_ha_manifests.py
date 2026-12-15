@@ -86,7 +86,7 @@ def test_helm_redis_template_configures_requirepass_aof_and_tls():
 def test_helm_networkpolicy_covers_redis_and_sync_job():
     np_tpl = (CHART_DIR / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
     assert "app.kubernetes.io/component: redis" in np_tpl
-    assert "app.kubernetes.io/component: sync-job" in np_tpl
+    assert '"component" "sync-job" "denyIngress" true' in np_tpl
 
 
 def test_values_prod_restricts_ingress_private_cidrs():

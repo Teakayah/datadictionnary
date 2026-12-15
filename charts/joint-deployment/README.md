@@ -21,24 +21,25 @@ helm upgrade --install joint ./joint-deployment-0.1.0.tgz --namespace joint-demo
 Start each port-forward in a separate terminal. Open Portal at `http://localhost:8000` and Dictionary at `http://localhost:8501`. The five demo personas see the shared 2,400-table catalog. Use free local ports 8000 and 8501 for the Portal handoff URL.
 
 ```powershell
-kubectl -n joint-demo port-forward svc/dd-portal-service 8000:8000
+kubectl -n joint-demo port-forward svc/dd-portal-app 8000:8501
 kubectl -n joint-demo port-forward svc/dd-app 8501:8501
 ```
 
-To check persona, search, and detail parity, forward the internal Dictionary API temporarily and run the smoke test while Portal's forward is active.
+To check persona, search, and detail parity, forward the internal Dictionary API and Portal API in separate terminals. Use Compose for the complete browser handoff with same-origin API routing.
 
 ```powershell
 kubectl -n joint-demo port-forward svc/dd-api 8080:8080
-python scripts/check_joint_demo.py
+kubectl -n joint-demo port-forward svc/dd-portal-api 18000:8000
+python scripts/check_joint_demo.py --portal http://127.0.0.1:18000
 ```
 
 The `Verify joint deployment` workflow builds both apps and exercises Compose startup and recreation plus the Kubernetes showcase install, upgrade, and rollback. It uses the exact source revisions logged in the workflow. A private Portal repository requires an Actions secret named `PORTAL_READ_TOKEN` with read access to Portal.
 
 ## Production release
 
-Copy [the production values example](values-production.example.yaml). Use the actual registry repository and approved SHA-256 digest of each image, the site's DNS name and IngressClass, a ReadWriteMany-capable Dictionary storage class, and the site's TLS issuer or existing TLS Secret. Set each chart's registry pull secret fields if the images require authentication. Portal owns public ingress and routes `/` to Portal and `/dictionary` to the Streamlit UI. Its server-to-server Dictionary requests use the ClusterIP service.
+Copy [the production values example](values-production.example.yaml). Use the actual registry repository and approved SHA-256 digest of each image, the site's DNS name and IngressClass, a ReadWriteMany-capable Dictionary storage class, and the site's TLS issuer or existing TLS Secret. Set each chart's registry pull secret fields if the images require authentication. The example uses separate HTTPS hosts for the two apps. Portal reaches the Dictionary API over the internal `dd-api` Service. The matching pod selectors use the chart names and Helm release label. Update the selectors if you change `nameOverride`.
 
-Provision `dd-secrets` with Dictionary Entra and Databricks settings. Provision `dd-portal-config` with `TENANT_ID`, `CLIENT_ID`, `API_AUDIENCE`, `REDIRECT_URI`, `ADMIN_GROUPS`, and `EDITOR_GROUPS`, and `dd-portal-secrets` with `CLIENT_SECRET`. Set Portal and Dictionary API to accept the same API audience. Register the two browser redirect URIs with the respective Entra applications. Dictionary UI and sync workloads own mutable Dictionary storage. The API uses in-memory override tables and reads the catalog snapshot, so local UI overrides are outside the API view until reflected in the snapshot.
+Follow the transport migration guide in `data-platform-common/charts/platform-app/README.md` before upgrading. Supply site-specific outbound HTTPS destinations, internal certificates, Redis credentials, and CA trust. Configure Portal values under `data-portal.platform-app`. Set both charts’ `auth.tenantId` and `auth.clientId`, provide the Dictionary `dd-secrets` and Portal `portal-auth` secrets, and configure warehouse access separately. Set Portal and Dictionary API to accept the same API audience. Register the two browser redirect URIs with the respective Entra applications. Dictionary UI and sync workloads own mutable Dictionary storage. The API uses in-memory override tables and reads the catalog snapshot, so local UI overrides are outside the API view until reflected in the snapshot.
 
 ```powershell
 helm upgrade --install joint ./joint-deployment-0.1.0.tgz --namespace data-platform --create-namespace -f joint-site-values.yaml -f images.values.json --wait --timeout 10m

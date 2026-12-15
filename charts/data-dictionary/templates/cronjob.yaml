@@ -54,6 +54,10 @@ spec:
                   cpu: "1"
                   memory: 1Gi
               env:
+                {{- if ne .Values.environment "development" }}
+                - name: SSL_CERT_FILE
+                  value: /etc/platform/trust/ca.crt
+                {{- end }}
                 - name: ENVIRONMENT
                   value: {{ .Values.environment | quote }}
                 {{- range $k, $v := .Values.config }}
@@ -70,11 +74,24 @@ spec:
                 {{- end }}
                 {{- end }}
               volumeMounts:
+                {{- if ne .Values.environment "development" }}
+                - name: service-trust
+                  mountPath: /etc/platform/trust
+                  readOnly: true
+                {{- end }}
                 - name: data-volume
                   mountPath: {{ default "/var/data/snapshots" .Values.persistence.mountPath }}
                 - name: tmp-dir
                   mountPath: /tmp
           volumes:
+            {{- if ne .Values.environment "development" }}
+            - name: service-trust
+              configMap:
+                name: {{ default "platform-service-ca" .Values.serviceCAConfigMap | quote }}
+                items:
+                  - key: ca.crt
+                    path: ca.crt
+            {{- end }}
             - name: data-volume
               {{- if .Values.persistence.enabled }}
               persistentVolumeClaim:

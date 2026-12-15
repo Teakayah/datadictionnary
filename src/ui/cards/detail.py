@@ -8,6 +8,7 @@ import threading
 from urllib.parse import quote, urlparse
 
 import httpx
+from platform_core.http_client import service_tls_context
 import pandas as pd
 import streamlit as st
 
@@ -35,7 +36,7 @@ def _get_preview_http_client() -> httpx.Client:
     global _PREVIEW_HTTP_CLIENT
     with _PREVIEW_HTTP_LOCK:
         if _PREVIEW_HTTP_CLIENT is None or _PREVIEW_HTTP_CLIENT.is_closed:
-            _PREVIEW_HTTP_CLIENT = httpx.Client(timeout=10.0, trust_env=False)
+            _PREVIEW_HTTP_CLIENT = httpx.Client(verify=service_tls_context(), timeout=10.0, trust_env=False)
         return _PREVIEW_HTTP_CLIENT
 
 

@@ -169,9 +169,11 @@ persistence:
 networkPolicy:
   enabled: true
   allowDns: true
-  egressPorts:
-    - 443
-    - 6379
+  controllerPodLabels: {app.kubernetes.io/component: controller}
+  redisPodLabels: {app.kubernetes.io/name: redis}
+  redisCidrs: []
+  httpsCidrs: []
+  componentPeers: {}
 
 # ── Application configuration (ConfigMap & explicit env; no envFrom) ──────────
 config:

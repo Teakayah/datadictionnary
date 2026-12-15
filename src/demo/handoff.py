@@ -6,6 +6,7 @@ import re
 import threading
 
 import httpx
+from platform_core.http_client import service_tls_context
 
 from src.demo.personas import DEMO_PERSONAS
 
@@ -30,7 +31,7 @@ def _get_handoff_client() -> httpx.Client:
     global _HANDOFF_CLIENT
     with _CLIENT_LOCK:
         if _HANDOFF_CLIENT is None or _HANDOFF_CLIENT.is_closed:
-            _HANDOFF_CLIENT = httpx.Client(timeout=5.0, trust_env=False)
+            _HANDOFF_CLIENT = httpx.Client(verify=service_tls_context(), timeout=5.0, trust_env=False)
         return _HANDOFF_CLIENT
 
 

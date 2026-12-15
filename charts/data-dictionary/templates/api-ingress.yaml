@@ -8,6 +8,7 @@ metadata:
     {{- include "platform-app.labels" . | nindent 4 }}
     app.kubernetes.io/component: api-ingress
   annotations:
+    {{- include "platform-app.upstreamTLS" . | nindent 4 }}
     {{- if and .Values.ingress.tls.enabled .Values.ingress.tls.clusterIssuer }}
     cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
     {{- end }}

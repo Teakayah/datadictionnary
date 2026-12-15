@@ -1,16 +1,20 @@
+{{- if and (ne .Values.environment "development") (not .Values.networkPolicy.enabled) }}
+{{- fail "NetworkPolicy is required outside development" }}
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 {{- $appCtx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "app" -}}
 {{ include "platform-app.networkpolicy" $appCtx }}
 {{- if .Values.api.enabled }}
 {{- $apiVals := deepCopy .Values -}}
+{{- $_ := set $apiVals.ingress "enabled" (and .Values.ingress.enabled .Values.ingress.exposeApi) -}}
 {{- $apiPort := int (default 8080 .Values.api.port) -}}
 {{- $_ := set $apiVals "service" (dict "enabled" true "type" "ClusterIP" "port" $apiPort "targetPort" $apiPort) -}}
-{{- $apiCtx := dict "Chart" .Chart "Release" .Release "Values" $apiVals "Capabilities" .Capabilities "Template" .Template "component" "api" -}}
+{{- $apiCtx := dict "Chart" .Chart "Release" .Release "Values" $apiVals "Capabilities" .Capabilities "Template" .Template "component" "api" }}
 ---
 {{ include "platform-app.networkpolicy" $apiCtx }}
 {{- end }}
 {{- if .Values.syncWorker.enabled }}
-{{- $workerCtx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "sync-worker" "denyIngress" true -}}
+{{- $workerCtx := dict "Chart" .Chart "Release" .Release "Values" .Values "Capabilities" .Capabilities "Template" .Template "component" "sync-worker" "denyIngress" true }}
 ---
 {{ include "platform-app.networkpolicy" $workerCtx }}
 {{- end }}
@@ -44,48 +48,6 @@ spec:
 {{- end }}
 {{- if .Values.cronJob.enabled }}
 ---
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "platform-app.fullname" . }}-sync-job
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "platform-app.labels" . | nindent 4 }}
-    app.kubernetes.io/component: sync-job
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "platform-app.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: sync-job
-  policyTypes:
-    - Ingress
-    - Egress
-  ingress: []
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    - ports:
-        - protocol: TCP
-          port: 443
-    {{- if .Values.redis.enabled }}
-    - to:
-        - podSelector:
-            matchLabels:
-              {{- include "platform-app.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: redis
-      ports:
-        - protocol: TCP
-          port: {{ default 6379 .Values.redis.port }}
-    {{- end }}
+{{ include "platform-app.networkpolicy" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "sync-job" "denyIngress" true) }}
 {{- end }}
 {{- end }}

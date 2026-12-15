@@ -194,6 +194,7 @@ services:
     environment:
       <<: *portal-env
       PORTAL_API_URL: http://dd-portal:8000
+      TABLE_DATA_API_URL: http://table-data-api:8000
       STREAMLIT_SERVER_FILE_WATCHER_TYPE: "none"
     volumes: *portal-read-volumes
     healthcheck:

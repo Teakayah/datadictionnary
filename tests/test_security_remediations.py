@@ -246,7 +246,7 @@ def test_infra_helm_docker_and_workflows_hardened():
     assert values["ingress"]["privateCidrs"] == ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
     np_text = (REPO_ROOT / "charts" / "data-dictionary" / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
-    assert "k8s-app: kube-dns" in np_text
+    assert '"component" "sync-job" "denyIngress" true' in np_text
 
     worker_text = (REPO_ROOT / "charts" / "data-dictionary" / "templates" / "sync-worker.yaml").read_text(encoding="utf-8")
     cron_text = (REPO_ROOT / "charts" / "data-dictionary" / "templates" / "cronjob.yaml").read_text(encoding="utf-8")

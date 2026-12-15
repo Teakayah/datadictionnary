@@ -92,20 +92,20 @@ jobs:
             exit 1
           fi
       - name: Checkout Table Data API
-        if: inputs.table_data_api_repository != ''
+        if: github.event_name == 'push' || inputs.table_data_api_repository != ''
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.table_data_api_repository }}
-          ref: ${{ inputs.table_data_api_ref || inputs.companion_ref }}
+          repository: ${{ inputs.table_data_api_repository || 'Teakayah/table-data-api' }}
+          ref: ${{ inputs.table_data_api_ref || inputs.companion_ref || 'feat/common-platform' }}
           token: ${{ secrets.COMPANIONS_READ_TOKEN || github.token }}
           path: table-data-api
           persist-credentials: false
       - name: Checkout Admin Console
-        if: inputs.admin_console_repository != ''
+        if: github.event_name == 'push' || inputs.admin_console_repository != ''
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.admin_console_repository }}
-          ref: ${{ inputs.admin_console_ref || inputs.companion_ref }}
+          repository: ${{ inputs.admin_console_repository || 'Teakayah/admin-console' }}
+          ref: ${{ inputs.admin_console_ref || inputs.companion_ref || 'feat/common-platform' }}
           token: ${{ secrets.COMPANIONS_READ_TOKEN || github.token }}
           path: admin-console
           persist-credentials: false
@@ -148,7 +148,20 @@ jobs:
           docker compose -f compose.joint-demo.yml down
       - uses: azure/setup-helm@v4
         with:
-          version: v3.17.3
+          version: v3.19.0
+      - name: Verify production Helm transport and isolation
+        if: github.event_name == 'push' || inputs.table_data_api_repository != ''
+        run: |
+          python -m pip install pyyaml
+          python scripts/check_service_charts.py
+      - name: Check full-stack container communication
+        if: github.event_name == 'push' || inputs.table_data_api_repository != ''
+        run: |
+          docker compose -f compose.full-platform.yml up --build --wait --wait-timeout 600
+          python scripts/check_demo_links.py
+      - name: Stop full-stack test containers
+        if: always() && (github.event_name == 'push' || inputs.table_data_api_repository != '')
+        run: docker compose -f compose.full-platform.yml down
       - uses: helm/kind-action@v1
         with:
           cluster_name: joint
@@ -161,7 +174,7 @@ jobs:
           helm lint "$bundle" --strict -f charts/joint-deployment/values-showcase.yaml
           # Exercise the production rendering with digest-shaped values only.
           digest="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          helm lint "$bundle" --strict \
+          helm lint "$bundle" --strict -f charts/joint-deployment/values-production.example.yaml \
             --set-string "data-dictionary.image.digest=$digest" \
             --set-string "data-portal.platform-app.image.digest=$digest"
       - name: Verify Kubernetes rollout and recovery
@@ -170,7 +183,7 @@ jobs:
           bash scripts/verify_joint_kubernetes.sh "${RUNNER_TEMP}/joint-deployment-0.1.0.tgz" \
             2>&1 | tee "${RUNNER_TEMP}/joint-reports/kubernetes-recovery.log"
       - name: Build and load companion images
-        if: inputs.table_data_api_repository != ''
+        if: github.event_name == 'push' || inputs.table_data_api_repository != ''
         run: |
           for app in table-data-api admin-console; do
             revision=$(git -C "../$app" rev-parse HEAD)
@@ -180,7 +193,7 @@ jobs:
           done
           kind load docker-image --name joint table-data-api:local admin-console:local
       - name: Verify four-app rollout and recovery
-        if: inputs.table_data_api_repository != ''
+        if: github.event_name == 'push' || inputs.table_data_api_repository != ''
         run: |
           bash scripts/verify_companion_kubernetes.sh ../table-data-api/charts/table-data-api ../admin-console/charts/admin-console \
             2>&1 | tee "${RUNNER_TEMP}/joint-reports/companions-recovery.log"
