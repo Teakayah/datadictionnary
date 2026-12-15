@@ -28,7 +28,6 @@ from src.ui.cards.detail import (
     render_data_sample,
     render_unified_table_editor,
 )
-from src.ui.css import VIS_WIDE_CSS
 from src.ui.lineage import (
     _build_lineage_graph,
     _trigger_lineage_navigation,
@@ -44,7 +43,6 @@ from src.services.table_api_client import (
 
 
 from src.pages.search_detail import (  # noqa: E402
-    _extract_downstream_items,
     _format_relationship_badge,
     _format_relationship_badge_raw,
     _load_detail_grants,
@@ -58,16 +56,12 @@ from src.pages.search_detail import (  # noqa: E402
     _render_detail_header,
     _render_detail_lineage_and_related,
     _render_detail_panel,
-    _render_downstream_dialog,
-    _render_downstream_expand_button,
-    _render_downstream_expand_fragment,
     _render_preview_button,
     _render_preview_button_fragment,
     _render_table_card_grid,
     _resolve_live_completeness,
     _toggle_bookmark,
     _user_has_select_grant,
-    render_downstream_impact_dialog,
 )
 
 

@@ -547,106 +547,13 @@ def _render_table_card_grid(items: list[dict[str, str]], key_prefix: str) -> Non
             )
 
 
-def _extract_downstream_items(ds_rows: _pd.DataFrame) -> list[dict[str, str]]:
-    """Build deduplicated downstream card items sorted by hop depth."""
-    if ds_rows is None or ds_rows.empty:
-        return []
-    s = _s()
-    df = ds_rows.copy()
-    has_depth = "depth" in df.columns
-    if has_depth:
-        df["_sort_depth"] = _pd.to_numeric(df["depth"], errors="coerce").fillna(999)
-        df = df.sort_values(by=["_sort_depth", "entity_full_name"], ascending=[True, True])
-    seen: set[str] = set()
-    items: list[dict[str, str]] = []
-    for rec in df.to_dict("records"):
-        efn = str(rec.get("entity_full_name") or "").strip()
-        if not efn or efn in seen:
-            continue
-        seen.add(efn)
-        parts = efn.split(".")
-        tbl_name = parts[-1]
-        schema_str = ".".join(parts[:-1]) if len(parts) > 1 else ""
-        etype = str(rec.get("entity_type") or "TABLE").strip() or "TABLE"
-        raw_depth = rec.get("depth") if has_depth else None
-        if raw_depth is not None and not _pd.isna(raw_depth):
-            try:
-                badge = s.t("detail.downstream_step_badge", depth=int(raw_depth), entity_type=etype)
-            except (TypeError, ValueError):
-                badge = etype
-        else:
-            badge = etype
-        items.append({
-            "full_name": efn,
-            "table_name": tbl_name,
-            "schema": schema_str,
-            "badge": badge,
-        })
-    return items
-
-
-def _render_downstream_dialog(
-    full_name: str,
-    ds_items: list[dict[str, str]],
-    has_critical: bool,
-) -> None:
-    """Modal body showing all visible downstream assets as navigable table cards."""
-    s = _s()
-    s.st.markdown(s.VIS_WIDE_CSS, unsafe_allow_html=True)
-    s.st.markdown(f"**{full_name}**")
-    if has_critical:
-        s.st.markdown(
-            f'<p style="font-family:var(--font-sans);font-size:12px;color:var(--accent);'
-            f'padding:4px 0 8px;">{s.t("detail.downstream_certified_warning")}</p>',
-            unsafe_allow_html=True,
-        )
-    s.st.markdown(
-        f'<p style="font-family:var(--font-mono);font-size:12px;color:var(--ink-60);'
-        f'padding:0 0 12px;">{_html.escape(s.t("detail.downstream_scope"))}</p>',
-        unsafe_allow_html=True,
-    )
-    s._render_table_card_grid(ds_items, key_prefix="ds_dlg")
-
-
-def render_downstream_impact_dialog(
-    full_name: str,
-    ds_items: list[dict[str, str]],
-    has_critical: bool,
-) -> None:
-    s = _s()
-    s.st.dialog(s.t("detail.downstream_dialog_title"), width="large")(s._render_downstream_dialog)(
-        full_name,
-        ds_items,
-        has_critical,
-    )
-
-
-def _render_downstream_expand_button(
-    full_name: str,
-    ds_items: list[dict[str, str]],
-    has_critical: bool,
-) -> None:
-    s = _s()
-    if s.st.button(
-        s.t("detail.expand_downstream"),
-        key=f"expand_ds_{full_name}",
-        type="secondary",
-        use_container_width=True,
-    ):
-        s.render_downstream_impact_dialog(full_name, ds_items, has_critical)
-
-
-_render_downstream_expand_fragment = _render_downstream_expand_button
-
-
 def _render_detail_downstream_impact(full_name: str, query_groups: tuple) -> None:
-    """Render downstream impact summary, expand button, and navigable table cards."""
+    """Render downstream impact summary in the detail side rail."""
     from src.i18n import format_number
 
     s = _s()
     n_downstream: int | None = 0
     has_critical = False
-    ds_items: list[dict[str, str]] = []
     try:
         lineage = s.get_multi_hop_lineage(full_name, depth=2, groups=tuple(query_groups))
         if lineage is not None and {"direction", "entity_full_name"} <= set(lineage.columns):
@@ -657,8 +564,6 @@ def _render_detail_downstream_impact(full_name: str, query_groups: tuple) -> Non
             n_downstream = ds_rows["entity_full_name"].nunique()
             if "entity_type" in ds_rows.columns:
                 has_critical = ds_rows["entity_type"].str.contains("certified|production", case=False, na=False).any()
-            if n_downstream > 0:
-                ds_items = s._extract_downstream_items(ds_rows)
     except Exception:
         s.logging.exception("Could not calculate downstream impact for %s", full_name)
         n_downstream = None
@@ -688,16 +593,9 @@ def _render_detail_downstream_impact(full_name: str, query_groups: tuple) -> Non
             )
         s.st.markdown(
             f'<p style="font-family:var(--font-mono);font-size:12px;color:var(--ink-60);'
-            f'padding:0 0 8px;">{_html.escape(s.t("detail.downstream_scope"))}</p>',
+            f'padding:0 0 12px;">{_html.escape(s.t("detail.downstream_scope"))}</p>',
             unsafe_allow_html=True,
         )
-        if ds_items:
-            _, btn_col = s.st.columns([2, 3], gap="small")
-            with btn_col:
-                s._render_downstream_expand_fragment(full_name, ds_items, has_critical)
-            s._render_table_card_grid(ds_items[:3], key_prefix="ds_rel")
-            if len(ds_items) > 3:
-                s.st.caption(s.t("detail.downstream_more_hint", shown=3, total=len(ds_items)))
 
 
 def _format_relationship_badge(raw_badge: str) -> str:
