@@ -1,0 +1,56 @@
+# Testing branch performance review
+
+Local synthetic data, one Uvicorn process per application and TLS Redis on loopback. Each number is the median of three short runs of 200 measured requests per case and concurrency level with one persistent client per caller. All 18,000 measured requests returned expected responses. The harness checked the Finance match, one-column projection and fresh Admin panels. During the cycle the denial check was tightened to require the dataset-specific reason.
+
+| Code | Baseline | Reviewed branch after changes |
+| --- | --- | --- |
+| Shared platform | 8393f48 | 983bb52 |
+| Portal | 12f794c | 8c2c82c |
+| Admin | 93279fe | b266d5e |
+| Table API | 0919de9 | 38a2d6e |
+| Dictionary | 45cc712 | 82e6a6c |
+
+Benchmark runs used working copies during integration. The reviewed revisions also include CI, lint, tests and Streamlit adapter changes. This exercise measured API calls only. The separate staging run should pin deployed image digests, run longer steady loads, and record CPU, memory, server connection counts and replica behavior.
+
+| Case | Callers | Before p95 ms | After p95 ms | Before requests/s | After requests/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| overview | 1 | 21.29 | 14.04 | 51.47 | 80.43 |
+| overview | 10 | 166.1 | 144.7 | 72.69 | 85.83 |
+| overview | 50 | 736.67 | 663.29 | 75.01 | 83.45 |
+| dictionary | 1 | 1.74 | 1.76 | 646.18 | 641.89 |
+| dictionary | 10 | 10.76 | 10.7 | 1239.44 | 1297.43 |
+| dictionary | 50 | 43.17 | 44.17 | 1446.31 | 1469.25 |
+| portal | 1 | 4.88 | 4.49 | 215.85 | 266.81 |
+| portal | 10 | 47.19 | 37.42 | 237.98 | 380.72 |
+| portal | 50 | 258.37 | 178.51 | 227.03 | 343.43 |
+| query | 1 | 5.78 | 3.86 | 218.44 | 279.89 |
+| query | 10 | 30.45 | 30.16 | 389.52 | 448.16 |
+| query | 50 | 146.67 | 132.21 | 382.47 | 468.21 |
+| denied | 1 | 2.62 | 2.54 | 428.15 | 493.71 |
+| denied | 10 | 16.24 | 16.0 | 749.89 | 755.63 |
+| denied | 50 | 80.01 | 95.36 | 712.1 | 723.37 |
+
+Portal search met the provisional 20% latency improvement goal at 50 callers. The permitted synthetic query met the 20% throughput goal. Admin improved at 50 callers but missed its 30% latency goal. The original shared monitoring pool regressed under load and was replaced with per-service connection limits and bounded admission.
+
+Denied-query p95 increased in the short integrated runs. An isolated follow-up used 50 callers with 2,000 requests per run, three runs per revision and alternating order. All 12,000 calls returned the expected dataset-specific 403. Median p95 changed from 98.81 to 96.79 ms and throughput from 709 to 730 responses/s. Retain the integrated denial path for monitoring.
+
+## Audit benchmark
+
+The independent rerun of audit.py used in-memory Redis and a six-column DuckDB snapshot. Pending means 32 replacements, 32 inserts and 32 tombstones. The lookup and metrics checks asserted matching evidence and counts.
+
+| Rows / overlay / operation | Before ms | After ms | Speedup |
+| --- | ---: | ---: | ---: |
+| 1000/empty/lookup | 1.22 | 0.33 | 3.7× |
+| 1000/empty/metrics | 2.46 | 1.40 | 1.8× |
+| 1000/pending/lookup | 1.42 | 0.90 | 1.6× |
+| 1000/pending/metrics | 2.65 | 2.43 | 1.1× |
+| 10000/empty/lookup | 11.65 | 0.40 | 28.8× |
+| 10000/empty/metrics | 12.40 | 1.39 | 8.9× |
+| 10000/pending/lookup | 11.73 | 1.14 | 10.3× |
+| 10000/pending/metrics | 12.50 | 2.61 | 4.8× |
+| 100000/empty/lookup | 123.72 | 0.94 | 131.1× |
+| 100000/empty/metrics | 116.88 | 1.42 | 82.3× |
+| 100000/pending/lookup | 124.40 | 3.60 | 34.6× |
+| 100000/pending/metrics | 117.22 | 4.73 | 24.8× |
+
+The real Databricks route still bypasses the result cache to preserve caller authorization. No direct warehouse versus API conclusion follows from synthetic cache hits. These results do not measure browser rendering, production Entra authentication or horizontal scaling. Reproduction instructions are in [the benchmark guide](README.md).
