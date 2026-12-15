@@ -2,66 +2,67 @@ from __future__ import annotations
 """Search tab — result cards and table detail panel."""
 
 
+# search_detail resolves these explicit re-exports on this module at render time.
 import html as _html
 import logging
-import os
-from urllib.parse import quote
+import os as os
+from urllib.parse import quote as quote
 
 import pandas as _pd
 import streamlit as st
 import streamlit.components.v1 as components  # noqa: F401 - kept for test patches
 
-from src.config import CATALOG_CACHE, SCHEMA_CACHE, MAX_BUSINESS_NAME_LEN
-from src.i18n import t, get_current_locale
+from src.config import CATALOG_CACHE as CATALOG_CACHE, SCHEMA_CACHE as SCHEMA_CACHE, MAX_BUSINESS_NAME_LEN as MAX_BUSINESS_NAME_LEN
+from src.i18n import t, get_current_locale as get_current_locale
 from src.db.queries import (
     get_authorized_tables, search_all_metadata,
-    get_multi_hop_lineage, run_query, export_schema_to_csv,
+    get_multi_hop_lineage as get_multi_hop_lineage, run_query as run_query, export_schema_to_csv as export_schema_to_csv,
 )
 from src.analytics import SearchEvent, track_search
-from src.audit import get_column_overrides, get_table_columns
-from src.personalization import _pref_upsert, _pref_delete, is_power_user
+from src.audit import get_column_overrides as get_column_overrides, get_table_columns as get_table_columns
+from src.personalization import _pref_upsert as _pref_upsert, _pref_delete as _pref_delete, is_power_user
 from src.auth import is_admin
-from src.comments import get_table_comments, save_comment
-from src.audit import save_business_name, get_table_steward
-from src.ui.cards._shared import _dq_grade, _compute_live_completeness
+from src.comments import get_table_comments as get_table_comments, save_comment as save_comment
+from src.audit import save_business_name as save_business_name, get_table_steward as get_table_steward
+from src.ui.cards._shared import _dq_grade, _compute_live_completeness as _compute_live_completeness
 from src.ui.cards.detail import (
-    render_data_sample,
-    render_unified_table_editor,
+    render_data_sample as render_data_sample,
+    render_unified_table_editor as render_unified_table_editor,
 )
 from src.ui.lineage import (
-    _build_lineage_graph,
-    _trigger_lineage_navigation,
-    render_lineage_graph,
+    _build_lineage_graph as _build_lineage_graph,
+    _trigger_lineage_navigation as _trigger_lineage_navigation,
+    render_lineage_graph as render_lineage_graph,
 )
 from src.ui.cards._shared import _render_empty_state
 from src.services.table_api_client import (
-    fetch_authorized_published_apis,
-    get_caller_table_api_token,
-    render_table_api_section,
+    fetch_authorized_published_apis as fetch_authorized_published_apis,
+    get_caller_table_api_token as get_caller_table_api_token,
+    render_table_api_section as render_table_api_section,
 )
 
 
 
 from src.pages.search_detail import (  # noqa: E402
-    _format_relationship_badge,
-    _format_relationship_badge_raw,
-    _load_detail_grants,
-    _navigate_to_table,
-    _render_column_edit_form,
-    _render_comment_form,
-    _render_detail_columns,
-    _render_detail_comments,
-    _render_detail_downstream_impact,
-    _render_detail_grants,
-    _render_detail_header,
-    _render_detail_lineage_and_related,
+    _format_relationship_badge as _format_relationship_badge,
+    _format_relationship_badge_raw as _format_relationship_badge_raw,
+    _load_detail_grants as _load_detail_grants,
+    _navigate_to_table as _navigate_to_table,
+    _render_column_edit_form as _render_column_edit_form,
+    _render_comment_form as _render_comment_form,
+    _render_detail_columns as _render_detail_columns,
+    _render_detail_comments as _render_detail_comments,
+    _render_detail_downstream_impact as _render_detail_downstream_impact,
+    _render_detail_grants as _render_detail_grants,
+    _render_detail_header as _render_detail_header,
+    _render_detail_lineage_and_related as _render_detail_lineage_and_related,
     _render_detail_panel,
-    _render_preview_button,
-    _render_preview_button_fragment,
-    _render_table_card_grid,
-    _resolve_live_completeness,
-    _toggle_bookmark,
-    _user_has_select_grant,
+    _render_preview_button as _render_preview_button,
+    _render_preview_button_fragment as _render_preview_button_fragment,
+    _render_table_card_grid as _render_table_card_grid,
+    _resolve_live_completeness as _resolve_live_completeness,
+    _toggle_bookmark as _toggle_bookmark,
+    _user_has_select_grant as _user_has_select_grant,
 )
 
 

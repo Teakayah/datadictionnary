@@ -34,7 +34,7 @@ permissions:
 
 jobs:
   joint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.58 browser dependencies
     timeout-minutes: 60
     defaults:
       run:
@@ -159,6 +159,13 @@ jobs:
         run: |
           docker compose -f compose.full-platform.yml up --build --wait --wait-timeout 600
           python scripts/check_demo_links.py
+      - name: Check concurrent demo responses and record timing
+        if: github.event_name == 'push' || inputs.table_data_api_repository != ''
+        run: |
+          python -m pip install 'httpx==0.28.1'
+          mkdir -p "$RUNNER_TEMP/joint-reports"
+          python scripts/performance/benchmark.py --compose-demo --concurrency 1 5 --requests 10 \
+            --output "$RUNNER_TEMP/joint-reports/performance.json"
       - name: Stop full-stack test containers
         if: always() && (github.event_name == 'push' || inputs.table_data_api_repository != '')
         run: docker compose -f compose.full-platform.yml down

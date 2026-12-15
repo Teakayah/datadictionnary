@@ -31,7 +31,6 @@ from src.config import CATALOG_CACHE, SCHEMA_CACHE
 from src.i18n import t, set_locale, get_current_locale
 from src.ui.css import (
     THEME_SELECTOR_MODES,
-    VALID_THEME_MODES,
     get_active_brand_profile,
     get_theme_mode,
     set_theme_mode,

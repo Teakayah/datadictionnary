@@ -1,8 +1,6 @@
 """Regression tests for datadictionnary performance optimizations."""
 from __future__ import annotations
 
-import runpy
-import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -246,7 +244,6 @@ def test_app_applies_demo_handoff_theme_before_render_css_without_rerun(monkeypa
 
 def test_api_tables_cache_hit_returns_json_response(monkeypatch):
     import asyncio
-    from types import SimpleNamespace
     from fastapi.responses import JSONResponse
     from src.api.routers import tables as api_tables
 
