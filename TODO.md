@@ -17,7 +17,7 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 - [x] **Workspace authorization cost** — Check the deduplicated table names linked from visible dashboards in batches of up to 100. Reevaluate current catalog grants and hide links if Dictionary is unavailable.
 - [x] **Search observability and CI** — Record separate suggestion and submitted search latencies with a five-sample joint Chromium benchmark. Publish browser timings and aggregate service events in the joint deployment artifact.
 - [ ] **Search performance budgets in CI** — Collect a baseline on a stable runner before enforcing p95 thresholds. Compare query plans before adding indexes.
-- [ ] **Catalog scale tests** — Compare the 2,400-table demo with synthetic 10,000- and 50,000-table catalogs. Measure cold and warm searches for Finance and Admin in both apps. Report p50/p95 for input visibility, first results, repeat searches and pagination, along with response sizes and memory use. Check results against each persona’s authorized set.
+- [~] **Catalog scale tests** — Paired Finance browser runs passed search and pagination checks at 2,400, 10,000 and 50,000 tables. Still measure Admin, time pagination, record memory use and verify expected result sets for each persona.
 - [ ] **Windows VM deployment check** — Rebuild the joint Docker demo from both checkouts on a clean VM. Run `python scripts/performance/search_browser.py --check` from Dictionary before visiting Overview, then repeat on warm services. Record hardware, image revisions, startup time and browser timings. Target under 500 ms for input visibility, 250 ms for first results and 150 ms for subsequent results.
 
 ### Table Data API Publishing, Catalog Entra ID Permissions, Daily Query Cache & Admin Console Rework

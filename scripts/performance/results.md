@@ -74,3 +74,22 @@ Submitted searches met the demo budgets. Portal exceeded the 500 ms
 input target on the first visit. Suggestion timing includes the debounce.
 The Finance Workspace requested 10 names and received 379 bytes. The
 same persona's full catalog contained 706 tables and returned 260,930 bytes.
+
+### Catalog scale follow-up
+
+The 10,000- and 50,000-table snapshots retained the 2,400 original tables
+and added distinct names with copies of the original columns, grants, and
+quality metadata. Each size used fresh local services and five Finance browser
+contexts. Pagination and Workspace links passed at every size.
+
+| Catalog size | App | Input p50 / p95 (ms) | First search p50 / p95 (ms) | Repeat search p50 / p95 (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | Portal | 275 / 538 | 78 / 122 | 56 / 66 |
+| 10,000 | Dictionary | 285 / 392 | 102 / 113 | 118 / 122 |
+| 50,000 | Portal | 263 / 389 | 68 / 182 | 60 / 65 |
+| 50,000 | Dictionary | 274 / 384 | 121 / 164 | 115 / 140 |
+
+The Workspace response stayed at 379 bytes across all three sizes.
+At 50,000 tables the full Finance catalog response was 5,799,846 bytes.
+These runs used Finance only. Admin, timed pagination, and memory measurements
+are open in the scale benchmark backlog.
