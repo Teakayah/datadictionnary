@@ -39,7 +39,7 @@ jobs:
       require-site-values: true
       deployment-components: "api app sync-worker"
       platform-common-repository: Teakayah/data-platform-common
-      platform-common-ref: ${{ vars.PLATFORM_COMMON_REF || '541de37839c351b7309275ae5cdf6dc3814b212c' }}
+      platform-common-ref: ${{ vars.PLATFORM_COMMON_REF || 'd2b81ca619b5cce5fb3a145cb03133140544378e' }}
       chart-path: "charts/data-dictionary"
       values-file: ${{ github.event.inputs.values_file || 'values-prod.yaml' }}
       dockerfile: "Dockerfile"

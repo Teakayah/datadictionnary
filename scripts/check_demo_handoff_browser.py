@@ -21,7 +21,9 @@ def main():
         portal.goto(args.portal)
         portal.get_by_role("button", name="Finance Analyst").click()
         featured = portal.locator(".st-key-portal_featured_section")
-        featured.locator(".st-key-ov_linked_db-budget-variance_research_org-finance-encumbrances button").click()
+        linked_table = featured.locator(".st-key-ov_linked_db-budget-variance_research_org-finance-encumbrances")
+        # Streamlit can retain the prior copy briefly while the login rerun settles.
+        linked_table.get_by_role("button").first.click()
         link = portal.locator(f'a[href$="/api/v1/auth/demo-handoff?table={TABLE}"]')
         expect(link).to_be_visible()
         with portal.expect_popup() as popup:
