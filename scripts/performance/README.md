@@ -88,3 +88,41 @@ retention and dashboards depend on your cluster's internal log collector.
 Roll out the updated shared package in both images. Deploy Dictionary API
 before Portal so its bounded Workspace authorization endpoint is available
 when Portal starts making the new requests.
+
+### Startup diagnostics
+
+Add `--trace-launch` to the paired browser benchmark to record the initial
+document response time, WebSocket start, receipt of the search input,
+visible input, and JavaScript transfer bytes for each sample. The joint
+deployment workflow includes these measurements. Run from a freshly started
+joint demo for first-client measurements. The startup wrappers prepare shared
+page dependencies, catalog connections and public appearance before starting
+Streamlit. The demo Nginx proxies gzip only public static text assets. In
+production, configure equivalent compression for the UI's static URL paths
+at the internal ingress or static asset serving layer, preserving the
+existing authentication and API transport policies.
+
+### Python prewarming contract
+
+All UI deployment entrypoints import their page definitions and prepare
+role-neutral appearance assets before opening the Streamlit port. Portal
+primes its read-only catalog and checks Redis. Dictionary checks the
+local catalog, user snapshot, Redis and the browser authentication adapter.
+Admin Console opens its store, checks Redis, validates its registry and
+loads both locale catalogs. The APIs compile their OpenAPI schemas during
+startup and prepare their storage. Missing required storage remains a
+readiness failure.
+
+The shared `platform_core.bootstrap.public_bootstrap` helper caches bounded
+public JSON responses in Redis with a TTL and source revision. Portal warms
+its public active brand response using the snapshot generation, watermark and
+write-behind epoch. Publication or restoration changes that revision, so the
+next request re-reads the source. Redis is used for data that is safe to
+share; live Python modules, compiled schema objects, database connections,
+and session managers remain initialized within each process. Neither the
+warmup nor the public cache authorizes a client or stores personalized search
+results. Live table-data access keeps its existing caller-scoped cache and
+authorization rules.
+
+These steps address server initialization. The browser still loads its
+JavaScript, validates the session and renders the user's actual view.

@@ -93,3 +93,67 @@ The Workspace response stayed at 379 bytes across all three sizes.
 At 50,000 tables the full Finance catalog response was 5,799,846 bytes.
 These runs used Finance only. Admin, timed pagination, and memory measurements
 are open in the scale benchmark backlog.
+
+## Launch trace and prewarming
+
+The launch trace uses the deployed Streamlit 1.68.0 frontend, an already
+seeded 2,400-table catalog, local TLS services, and the Finance demo session.
+The HTTP document response took 1–2 ms locally. Before the changes, a first
+visit still imported page dependencies and initialized public appearance
+assets after the browser opened its WebSocket. The Streamlit health endpoint
+was already healthy at that point.
+
+The startup wrapper now prepares these dependencies before opening the UI
+port. Dictionary imports non-search pages only when they are visited.
+Both demo Nginx proxies compress public static text assets, with gzip
+explicitly scoped away from session, authentication, and data endpoints.
+
+One matched local trace per revision used Nginx 1.28.0 and Chromium's emulated
+50 Mbit/s connection with 25 ms added latency. Values are elapsed from browser
+navigation in milliseconds.
+
+| Initial search stage | Portal before | Portal after | Dictionary before | Dictionary after |
+| --- | ---: | ---: | ---: | ---: |
+| WebSocket started | 559 | 451 | 556 | 459 |
+| Search input message received | 737 | 608 | 781 | 635 |
+| Search input visible | 913 | 759 | 894 | 740 |
+| JavaScript transferred (bytes) | 2,757,194 | 803,766 | 2,902,252 | 828,465 |
+
+In the same contexts, opening another tab transferred no additional
+JavaScript. A subsequent three-sample unthrottled browser benchmark through
+the updated proxy recorded input visibility of 360/274/271 ms for Portal
+and 354/286/283 ms for Dictionary, and passed the fragment and Workspace
+checks. The network comparison is a diagnostic experiment with one
+first-visit observation per revision. Real Entra login, deployed ingress
+latency and multi-replica cold starts remain unmeasured.
+
+The startup script prepares shared dependencies only. Each session still
+validates the user's identity and current authorized catalog. The Portal
+Overview also fetches the full authorized catalog for its count and shelf,
+which remains additional work on its landing route at larger catalog sizes.
+
+### Python readiness and Redis bootstrap follow-up
+
+The UI launchers now preload all page modules (Dictionary includes the
+non-search pages), initialize role-neutral assets and verify the required
+storage before listening. Each API compiles its OpenAPI document before
+serving. The shared public JSON bootstrap cache is wired into Portal branding
+and uses the durable revision to invalidate results across replicas.
+
+A local four-service rehearsal using the synthetic snapshots and authenticated
+TLS Redis completed all worker initialization, all four API readiness probes
+and all three UI readiness probes. First OpenAPI requests took 3–4 ms locally.
+Admin Console sign-in rendered in Chromium. The final isolated, unthrottled
+three-sample paired search run through Nginx recorded the following p95 values.
+
+| Metric | Portal (ms) | Dictionary (ms) |
+| --- | ---: | ---: |
+| Search input | 361 | 360 |
+| First search | 135 | 100 |
+| Repeat search | 86 | 99 |
+
+All three local timings meet the current targets. An earlier run with test
+suites active recorded a 538 ms Portal input, so the isolated result should
+not be treated as a production guarantee. The shared cache is restricted
+to public bootstrap data. Browser transfer, per-client authentication, and
+role-filtered landing content still require separate measurement.

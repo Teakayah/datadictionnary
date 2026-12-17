@@ -157,12 +157,6 @@ from src.personalization import (  # noqa: E402
 # export_schema_to_csv imported from src.db.queries
 
 
-from src.ui.cards.discovery import render_discovery  # noqa: E402
-from src.ui.cards.health import render_health  # noqa: E402
-from src.ui.cards.admin import render_admin_page  # noqa: E402
-from src.ui.cards.pipelines import render_pipelines_page  # noqa: E402
-from src.pages.catalog import render_catalog_browser  # noqa: E402
-from src.pages.glossary import render_glossary  # noqa: E402
 from src.pages.search import render_search_page  # noqa: E402
 
 # The sync worker runs as a dedicated sidecar/worker process (`python -m src.sync.daemon`).
@@ -270,16 +264,28 @@ if current_tab == "search":
         access_is_current=fragment_access_guard("search"),
     )
 elif current_tab == "catalog":
+    from src.pages.catalog import render_catalog_browser
+
     render_catalog_browser(groups, access_is_current=fragment_access_guard("catalog"))
 elif current_tab == "glossary":
+    from src.pages.glossary import render_glossary
+
     render_glossary(query_groups)
 elif current_tab == "discovery":
+    from src.ui.cards.discovery import render_discovery
+
     render_discovery(query_groups)
 elif current_tab == "health":
+    from src.ui.cards.health import render_health
+
     render_health(groups, access_is_current=fragment_access_guard("health"))
 elif current_tab == "pipelines":
+    from src.ui.cards.pipelines import render_pipelines_page
+
     render_pipelines_page()
 elif current_tab == "admin":
+    from src.ui.cards.admin import render_admin_page
+
     render_admin_page()
 
 st.markdown("</div>", unsafe_allow_html=True)

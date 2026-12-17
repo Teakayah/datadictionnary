@@ -192,6 +192,19 @@ def test_streamlit_write_behind_requires_working_catalog(monkeypatch, duckdb_cat
         streamlit_app.main()
 
 
+def test_streamlit_prepares_catalog_and_ui_before_start(monkeypatch):
+    from src import streamlit_app
+
+    steps = []
+    monkeypatch.setattr(streamlit_app, "write_behind_active", lambda: False)
+    monkeypatch.setattr(streamlit_app, "browser_auth", lambda: steps.append("auth"))
+    monkeypatch.setattr(streamlit_app, "warm_search_catalog", lambda **_: steps.append("catalog"))
+    monkeypatch.setattr(streamlit_app, "_prepare_ui", lambda: steps.append("ui"))
+    monkeypatch.setattr(streamlit_app, "streamlit_main", lambda *_a, **_kw: steps.append("server"))
+    streamlit_app.main()
+    assert steps == ["catalog", "auth", "ui", "server"]
+
+
 def test_write_behind_readiness_waits_for_catalog_and_user_data(client, monkeypatch, duckdb_catalog_paths):
     from platform_core.db import build_snapshot_db
     from platform_core.redis_client import InMemoryRedisClient

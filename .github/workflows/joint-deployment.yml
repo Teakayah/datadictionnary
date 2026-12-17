@@ -138,7 +138,7 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Benchmark search and check Workspace links in Chromium
         run: |
-          python scripts/performance/search_browser.py --check-fragments --check-workspaces --samples 5 \
+          python scripts/performance/search_browser.py --check-fragments --check-workspaces --trace-launch --samples 5 \
             --output "$RUNNER_TEMP/joint-reports/browser-search.json"
       - name: Collect cross-service performance metrics
         if: always() && steps.joint_compose.outcome == 'success'

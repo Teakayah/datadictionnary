@@ -416,7 +416,7 @@ services:
   admin-console-ui:
     image: admin-console:local
     pull_policy: never
-    command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
+    command: ["python", "-m", "src.streamlit_app", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
     ports:
       - "127.0.0.1:8010:8501"
     environment:

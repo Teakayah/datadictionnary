@@ -87,6 +87,34 @@ The one-time `dd-seed` and `table-data-snapshot-init` containers should show `Ex
 docker compose -f compose.full-platform.yml exec -T dd-api python scripts/check_joint_demo.py --portal http://dd-portal:8000 --dictionary-api http://dd-api:8080
 ```
 
+### Updating an existing Windows demo
+
+From the parent folder containing the five checkouts, update each source branch
+and rebuild the full stack. The commands preserve existing named volumes.
+
+```powershell
+$repos = @("data-platform-common", "dataportal", "datadictionnary", "table-data-api", "admin-console")
+foreach ($repo in $repos) {
+    git -C $repo switch feat/common-platform
+    if ($LASTEXITCODE -ne 0) { throw "Could not switch $repo" }
+    git -C $repo pull --ff-only origin feat/common-platform
+    if ($LASTEXITCODE -ne 0) { throw "Could not update $repo" }
+}
+Set-Location datadictionnary
+docker compose -f compose.full-platform.yml up --build --wait --wait-timeout 600
+docker compose -f compose.full-platform.yml ps -a
+```
+
+Use the same hostname for all app URLs and stop any different demo stack
+occupying the ports. After the stack is healthy, open the UIs directly as
+well as through Portal and verify theme, language, persona permissions, and
+preview access. If Python with the development dependencies and Chromium is
+available on the VM, run the paired browser benchmark from Dictionary.
+
+```powershell
+python scripts/performance/search_browser.py --check-fragments --check-workspaces --trace-launch --samples 5
+```
+
 ### Staging and production release
 
 1. **Publish and verify the release sources.** Publish the matching shared workflow ref and application branches. Set the repository Actions variable `PLATFORM_COMMON_REF` to the same published Shared Platform commit SHA for Dictionary, Portal, Admin Console, and Table Data API. The joint verification workflow also accepts an explicit shared revision and separate companion revisions for testing the release sources together. Set `PLATFORM_COMMON_TOKEN` and `PORTAL_READ_TOKEN` for private checkouts and `GHCR_TOKEN` for the configured release image repositories. Run the per-repo CI, the joint deployment workflow, and the reusable CD build and scan jobs. Record every application image digest. Portal and Dictionary's release verification workflow accepts digests for the exact pair. Table Data API and Admin Console have their own releases.

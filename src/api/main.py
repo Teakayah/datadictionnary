@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _validate_auth_config()
+    app.openapi()
     browser_auth.browser_auth()
     try:
         await asyncio.to_thread(warm_search_catalog, required=write_behind_active())

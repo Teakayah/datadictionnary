@@ -9,6 +9,35 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
 ## Next steps & Release Status
 
+### Shared client experience
+
+Data Dictionary, Data Portal, Admin Console and Table Data API share one
+product standard. Clients should experience a fast, lightweight, easy to use,
+convenient and useful platform. Apply these expectations to feature design,
+implementation, and regression reviews.
+
+| Expectation | Acceptance criteria |
+| --- | --- |
+| Fast | Prepare shared dependencies and connections before readiness. Measure first-visit and repeat journeys on the agreed client environment. Use the existing search targets of 500 ms to visible input, 250 ms to first results, and 150 ms to subsequent results at p95. Establish equivalent budgets for Overview, monitoring, navigation and API operations. |
+| Lightweight | Fetch and render only the information needed for the current task. Bound results and use pagination, on-demand detail, and partial refreshes. Track transferred bytes, memory, CPU and service calls as well as latency. |
+| Easy to use | Keep navigation, terminology, branding, accessibility and English/French behavior consistent through shared platform components. Use recognizable controls, clear loading and error states, and keyboard-accessible workflows. |
+| Convenient | Preserve deep links, shared sign-in and theme preferences across apps. Make common actions easy to find and complete. Keep context intact during refreshes and avoid unnecessary prompts. |
+| Useful | Prioritize the information and actions relevant to the user's role. Give clear catalog definitions and previews, actionable diagnostics for operators, and predictable API documentation and onboarding for developers. |
+| Secure and reliable | Keep authorization current, communications encrypted, and deployment suitable for the internal network. Allow performance improvements only when permission isolation, data freshness and auditability remain intact. |
+
+**Next work in priority order**
+
+1. Finish the first-visit and landing-page optimizations for Portal and
+   Dictionary, including the compact Overview catalog request below.
+2. Apply the launch trace and resource measurements to Admin Console and the
+   Table Data API developer experience.
+3. Exercise common client journeys rather than isolated widgets. Include
+   sign-in and navigation between applications, search to preview, favorites,
+   API onboarding and operator diagnosis in English and French.
+4. Compare performance at realistic catalog sizes and concurrency on a stable
+   runner. After agreeing on baselines, use regression checks to protect the
+   shared experience.
+
 ### Search performance across Data Dictionary and Data Portal
 
 - [ ] **Dictionary repeat searches** — Profile the cost of rechecking permissions and ranking on repeated terms. In a local 2,400-table Chromium run, alternating two terms took a median 98 ms after fragment adoption versus 84 ms before. Investigate reusing rankings only when the current authorized set, catalog generation and metadata revisions still match. Require a regression test for access revoked between identical searches.
@@ -16,6 +45,8 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 - [x] **Partial page refresh and lazy loading** — Isolate Dictionary filters, bookmarks and comments, Portal favorites, workspace and admin controls, and Admin Console monitoring. Load lineage and related tables on demand. Recheck session context before partial refreshes.
 - [x] **Workspace authorization cost** — Check the deduplicated table names linked from visible dashboards in batches of up to 100. Reevaluate current catalog grants and hide links if Dictionary is unavailable.
 - [x] **Search observability and CI** — Record separate suggestion and submitted search latencies with a five-sample joint Chromium benchmark. Publish browser timings and aggregate service events in the joint deployment artifact.
+- [x] **Shared Python startup preparation** — Preload page definitions, role-neutral UI assets, storage handles and API schemas before accepting traffic. Warm the versioned public brand-response cache in Redis. Continue client-specific authorization and rendering per session.
+- [ ] **Portal launch overview** — Replace the full authorized catalog fetch on Overview with a compact server-side count and authorized summaries for visible links, pins, recents, and the reference shelf. Measure first-visit and repeat render at 50,000 tables. Verify access revocation and shelf parity.
 - [ ] **Search performance budgets in CI** — Collect a baseline on a stable runner before enforcing p95 thresholds. Compare query plans before adding indexes.
 - [~] **Catalog scale tests** — Paired Finance browser runs passed search and pagination checks at 2,400, 10,000 and 50,000 tables. Still measure Admin, time pagination, record memory use and verify expected result sets for each persona.
 - [ ] **Windows VM deployment check** — Rebuild the joint Docker demo from both checkouts on a clean VM. Run `python scripts/performance/search_browser.py --check` from Dictionary before visiting Overview, then repeat on warm services. Record hardware, image revisions, startup time and browser timings. Target under 500 ms for input visibility, 250 ms for first results and 150 ms for subsequent results.

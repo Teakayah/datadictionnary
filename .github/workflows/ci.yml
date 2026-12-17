@@ -17,14 +17,14 @@ permissions:
 jobs:
   python-ci:
     name: Platform Python 3.11 CI
-    uses: Teakayah/data-platform-common/.github/workflows/reusable-python-ci.yml@a042b95450ca68e3fe6df896837cf2c46c10a736
+    uses: Teakayah/data-platform-common/.github/workflows/reusable-python-ci.yml@e3ccc839d17f983eba1b013042d305b4df6655b1
     with:
       python-version: "3.11"
       constraints-file: "constraints.txt"
       requirements-file: "requirements.txt"
       requirements-dev-file: "requirements-dev.txt"
       platform-common-repository: Teakayah/data-platform-common
-      platform-common-ref: ${{ vars.PLATFORM_COMMON_REF || 'a042b95450ca68e3fe6df896837cf2c46c10a736' }}
+      platform-common-ref: ${{ vars.PLATFORM_COMMON_REF || 'e3ccc839d17f983eba1b013042d305b4df6655b1' }}
       bandit-targets: "src"
       locale-dir: "locale"
       pytest-args: "tests/ -q --ignore=tests/load --ignore=tests/test_load_smoke.py --ignore=tests/test_wcag_axe.py --ignore=tests/test_nav_render.py"
@@ -77,7 +77,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Teakayah/data-platform-common
-          ref: ${{ vars.PLATFORM_COMMON_REF || 'a042b95450ca68e3fe6df896837cf2c46c10a736' }}
+          ref: ${{ vars.PLATFORM_COMMON_REF || 'e3ccc839d17f983eba1b013042d305b4df6655b1' }}
           token: ${{ secrets.PLATFORM_COMMON_TOKEN || github.token }}
           path: data-platform-common
           persist-credentials: false
