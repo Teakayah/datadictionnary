@@ -365,9 +365,12 @@ def test_live_completeness_exception():
         assert at.session_state["_live_completeness_main.sales.orders"] == 50.0
 
 
-def test_add_remove_bookmark():
+def test_add_remove_bookmark(monkeypatch):
     from unittest.mock import patch, call
     from streamlit.testing.v1 import AppTest
+
+    # This unit renders detail outside a routed, authenticated app.
+    monkeypatch.setattr("src.pages.search_detail._detail_access_guard", lambda *_: lambda: True)
 
     def render_detail_panel():
         import streamlit as st

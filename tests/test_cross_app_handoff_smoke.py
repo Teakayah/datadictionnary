@@ -110,6 +110,7 @@ def test_dictionary_smoke_journey_handoff_theme_tab_return_search_preview(monkey
 
     with (
         patch("src.pages.search.get_authorized_tables", return_value=tables_df),
+        patch("src.pages.search_detail.fetch_authorized_tables", return_value=tables_df),
         patch("src.pages.search.search_all_metadata", return_value=tables_df),
         patch("src.pages.search.get_table_columns", return_value=cols_df),
         patch("src.pages.search.get_table_comments", return_value=[]),

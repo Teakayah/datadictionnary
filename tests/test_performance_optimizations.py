@@ -5,6 +5,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from pathlib import Path
+
 from streamlit.testing.v1 import AppTest
 
 from src.ui import css, header
@@ -65,7 +67,7 @@ def test_app_skips_repeat_demo_session_http_within_30s(monkeypatch):
         resolve_calls["n"] += 1
         return "finance" if sess == session_id else None
 
-    at = AppTest.from_file("app.py", default_timeout=15)
+    at = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15)
     at.session_state["_dd_demo_shared_session"] = session_id
     at.session_state["_dd_demo_session_verified_at"] = time.monotonic()
     at.session_state["authenticated"] = True
@@ -221,7 +223,7 @@ def test_app_applies_demo_handoff_theme_before_render_css_without_rerun(monkeypa
         rerun_calls["n"] += 1
         return orig_rerun(*args, **kwargs)
 
-    at = AppTest.from_file("app.py", default_timeout=15)
+    at = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15)
     at.query_params["demo_handoff"] = "code-123"
     at.query_params["tab"] = "catalog"
 

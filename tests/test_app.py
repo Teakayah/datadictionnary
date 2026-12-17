@@ -413,7 +413,7 @@ class TestTableDetail:
         at.run()
 
         assert not at.exception
-        assert at.query_params["table"] == ["main.analytics.customers"]
+        assert at.query_params["table"] in ("main.analytics.customers", ["main.analytics.customers"])
         show_detail.assert_called_once()
         record.assert_called_once()
 

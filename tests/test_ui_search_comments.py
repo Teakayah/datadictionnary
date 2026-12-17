@@ -159,8 +159,11 @@ def test_power_user_edit_buttons():
     edit_tbl_btn = next((b for b in at.button if "detail.edit_table_unified" in b.label), None)
     assert edit_tbl_btn is not None
 
-def test_search_bookmark_actions():
+def test_search_bookmark_actions(monkeypatch):
     """Verify that bookmark toggling works."""
+    # This unit renders detail outside a routed, authenticated app.
+    monkeypatch.setattr("src.pages.search_detail._detail_access_guard", lambda *_: lambda: True)
+
     def render_detail_panel():
         import streamlit as st
         import pandas as pd
@@ -533,8 +536,29 @@ def test_search_page_grants_rendered_with_query_groups_public():
     assert at.session_state["group_filter"] == "SELECT_ALL_USERS"
 
 
-def test_search_comments_rendering():
+def test_search_comments_rendering(monkeypatch):
     """Verify that comments and replies are rendered properly and reply form opens."""
+    # This unit renders detail outside a routed, authenticated app.
+    monkeypatch.setattr("src.pages.search_detail._detail_access_guard", lambda *_: lambda: True)
+
+    mock_comments = [
+        {
+            "comment_id": "c1",
+            "author_name": "Alice",
+            "comment_text": "First comment",
+            "created_at": "2023-01-01T12:00:00Z",
+            "replies": [
+                {
+                    "comment_id": "r1",
+                    "author_name": "Bob",
+                    "comment_text": "Reply to first comment",
+                    "created_at": "2023-01-02T12:00:00Z"
+                }
+            ]
+        }
+    ]
+    monkeypatch.setattr("src.pages.search.get_table_comments", lambda _: mock_comments)
+
     def render_detail_panel():
         import streamlit as st
         import pandas as pd
@@ -556,25 +580,8 @@ def test_search_comments_rendering():
         st.session_state["_live_completeness_main.sales.orders"] = 95
         st.session_state["recent_views"] = []
 
-        mock_comments = [
-            {
-                "comment_id": "c1",
-                "author_name": "Alice",
-                "comment_text": "First comment",
-                "created_at": "2023-01-01T12:00:00Z",
-                "replies": [
-                    {
-                        "comment_id": "r1",
-                        "author_name": "Bob",
-                        "comment_text": "Reply to first comment",
-                        "created_at": "2023-01-02T12:00:00Z"
-                    }
-                ]
-            }
-        ]
 
-        with patch("src.pages.search.get_table_comments", return_value=mock_comments), \
-             patch("src.pages.search.get_table_steward", return_value="test@example.com"), \
+        with patch("src.pages.search.get_table_steward", return_value="test@example.com"), \
              patch("src.pages.search.get_column_overrides", return_value={}), \
              patch("src.pages.search.get_table_columns", return_value=pd.DataFrame(columns=["column_name", "data_type", "comment"])), \
              patch("src.pages.search.run_query", return_value=pd.DataFrame(columns=["grant_group_0", "principal", "privilege"])), \

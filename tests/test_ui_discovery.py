@@ -1,6 +1,8 @@
 import json
 import pandas as pd
 from unittest.mock import patch
+from pathlib import Path
+
 from streamlit.testing.v1 import AppTest
 with open('locale/en.json') as f:
     en_locale = json.load(f)
@@ -745,7 +747,7 @@ def test_app_cookie_session_change_overrides_stale_shared_session_and_group_filt
 
     old_session = "demo-session-" + ("a" * 43)
     new_session = "demo-session-" + ("c" * 43)
-    at = AppTest.from_file("app.py", default_timeout=15)
+    at = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15)
     at.session_state["_dd_demo_shared_session"] = old_session
     at.session_state["_dd_demo_session_verified_at"] = 1e12
     at.session_state["authenticated"] = True
