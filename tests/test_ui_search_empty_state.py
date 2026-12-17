@@ -15,7 +15,7 @@ def test_search_no_results_empty_state():
     # Empty dataframes to simulate no results for search query but authorized tables exist
     mock_authorized = pd.DataFrame([{
         "full_name": "main.sales.orders",
-        "table_name": "nonexistent_query", # Include it so it's in the selectbox options
+        "table_name": "nonexistent_query",
         "catalog_name": "main",
         "schema_name": "sales"
     }])
@@ -27,8 +27,8 @@ def test_search_no_results_empty_state():
          patch("src.pages.search.t", side_effect=lambda k, **kw: k):
 
         at.run()
-        # Now we can select it because it's in the options list
-        at.selectbox(key="catalog_search").set_value("nonexistent_query").run()
+        at.session_state["catalog_search"] = "nonexistent_query"
+        at.run()
 
         assert not at.exception
 
@@ -50,7 +50,7 @@ def test_search_none_results_empty_state():
     # Empty dataframes to simulate no results for search query but authorized tables exist
     mock_authorized = pd.DataFrame([{
         "full_name": "main.sales.orders",
-        "table_name": "nonexistent_query", # Include it so it's in the selectbox options
+        "table_name": "nonexistent_query",
         "catalog_name": "main",
         "schema_name": "sales"
     }])
@@ -62,8 +62,8 @@ def test_search_none_results_empty_state():
          patch("src.pages.search.t", side_effect=lambda k, **kw: k):
 
         at.run()
-        # Now we can select it because it's in the options list
-        at.selectbox(key="catalog_search").set_value("nonexistent_query").run()
+        at.session_state["catalog_search"] = "nonexistent_query"
+        at.run()
 
         assert not at.exception
 

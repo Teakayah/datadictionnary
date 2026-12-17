@@ -35,8 +35,9 @@ def test_search_query_unauthorized():
 
         at.run()
 
-        # Now set search query to 'orders' which is in the selectbox options
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        # Submit a search query before selecting a result.
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         assert not at.exception
 
@@ -124,7 +125,8 @@ def test_search_query_more_than_50():
          patch("src.pages.search.track_search"):
 
         at.run()
-        at.selectbox(key="catalog_search").set_value("table0").run()
+        at.session_state["catalog_search"] = "table0"
+        at.run()
 
         assert not at.exception
 
@@ -158,7 +160,8 @@ def test_search_query_search_error():
          patch("src.pages.search.track_search"):
 
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         assert not at.exception
         assert len(at.error) > 0
@@ -198,7 +201,8 @@ def test_search_query_empty_full_name():
 
         # Act
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         # Assert
         assert not at.exception
@@ -663,6 +667,7 @@ def test_related_tables_rendering_multiple_unique_keys():
         at.run()
 
         # Test that duplicate keys don't throw an error and buttons render correctly
+        at.toggle(key="dd_show_lineage_main.sales.orders").set_value(True).run()
         assert not at.exception
 
         at.button(key="rel_main.sales.related1_0").click().run()
@@ -755,6 +760,7 @@ def test_uncovered_lines_search():
         at.run()
 
         # Look for the rel_ button and click it to trigger unauthorized error
+        at.toggle(key="dd_show_lineage_main.sales.orders").set_value(True).run()
         for btn in at.button:
             if btn.key and btn.key.startswith("rel_"):
                 btn.click().run()
@@ -764,8 +770,7 @@ def test_uncovered_lines_search():
 
 
 def test_search_query_free_text_not_in_table_options():
-    """Users can type arbitrary free-text business terms via accept_new_options=True."""
-    import streamlit as st
+    """A free-text browser submission searches without retrieving catalog options."""
 
     def render_search():
         import streamlit as st_inner
@@ -775,7 +780,6 @@ def test_search_query_free_text_not_in_table_options():
         render_search_page(("group1",))
 
     at = AppTest.from_function(render_search)
-    at.session_state["catalog_search"] = "revenue"
     mock_authorized = pd.DataFrame([
         {
             "full_name": "main.sales.fct_gross_sales",
@@ -815,22 +819,15 @@ def test_search_query_free_text_not_in_table_options():
         },
     ])
 
-    orig_selectbox = st.selectbox
-    captured_kwargs = {}
-
-    def spy_selectbox(*args, **kwargs):
-        captured_kwargs.update(kwargs)
-        return orig_selectbox(*args, **kwargs)
-
-    with patch("src.pages.search.st.selectbox", side_effect=spy_selectbox), \
-         patch("src.pages.search.get_authorized_tables", return_value=mock_authorized), \
+    with patch("src.pages.search.autocomplete_request", return_value=("submit", "revenue", 15)), \
+         patch("src.pages.search.get_authorized_tables", return_value=mock_authorized) as mock_catalog, \
          patch("src.pages.search.search_all_metadata", return_value=mock_results) as mock_search, \
          patch("src.pages.search.t", side_effect=lambda k, **kw: k), \
          patch("src.pages.search.track_search"):
         at.run()
 
         assert not at.exception
-        assert captured_kwargs.get("accept_new_options") is True
+        mock_catalog.assert_not_called()
         mock_search.assert_called_once_with("revenue", ("group1",))
         assert any(b.key and b.key.startswith("view_main.sales.fct_gross_sales_") for b in at.button)
 
@@ -867,7 +864,8 @@ def test_search_duplicate_table_names_resolves_exact_full_name():
          patch("src.pages.search.track_search"), \
          patch("src.pages.search._pref_upsert"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         gold_btn = next(b for b in at.button if b.key and b.key.startswith("view_main.gold.orders_"))
         gold_btn.click().run()
@@ -947,7 +945,8 @@ def test_search_single_authorized_result_auto_opens_detail_panel():
          patch("src.pages.search.track_search"), \
          patch("src.pages.search._pref_upsert"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         assert not at.exception
         assert not [b for b in at.button if b.key and b.key.startswith("view_")]
@@ -985,7 +984,8 @@ def test_search_single_result_back_button_dismisses_auto_open_until_query_change
          patch("src.pages.search.track_search"), \
          patch("src.pages.search._pref_upsert"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
         assert at.session_state["_dd_sticky_nav"] == "main.sales.orders"
 
         # Clicking Back shows the result card instead of re-auto-opening
@@ -1004,7 +1004,8 @@ def test_search_single_result_back_button_dismisses_auto_open_until_query_change
         # Back again, then changing query resets dismissal so the new single hit auto-opens
         at.button(key="search_back").click().run()
         assert at.session_state["_dd_auto_open_dismissed"] == "orders"
-        at.selectbox(key="catalog_search").set_value("employees").run()
+        at.session_state["catalog_search"] = "employees"
+        at.run()
         assert not at.exception
         assert "_dd_auto_open_dismissed" not in at.session_state
         assert at.session_state["_dd_sticky_nav"] == "main.hr.employees"
@@ -1035,7 +1036,8 @@ def test_search_single_table_with_multiple_match_rows_auto_opens():
          patch("src.pages.search.track_search"), \
          patch("src.pages.search._pref_upsert"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         assert not at.exception
         assert not [b for b in at.button if b.key and b.key.startswith("view_")]
@@ -1059,7 +1061,8 @@ def test_search_multiple_distinct_results_do_not_auto_open():
          patch("src.pages.search.t", side_effect=lambda k, **kw: k), \
          patch("src.pages.search.track_search"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         assert not at.exception
         assert "_dd_sticky_nav" not in at.session_state

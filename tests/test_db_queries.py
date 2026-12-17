@@ -187,7 +187,7 @@ def test_search_keywords_glossary_unauthorized_table():
             "related_tables": [["cat.schema.tab"]]
         })):
             # Mock authorized tables to be empty (user not authorized for cat.schema.tab)
-            with patch("src.db.queries.get_authorized_table_names", return_value=set()):
+            with patch("src.db.queries.fetch_authorized_tables", return_value=pd.DataFrame()):
                 with patch("src.db.queries.is_demo_mode", return_value=False):
                     res = _search_keywords("test", ("group1",))
                     # Shouldn't include the glossary result
@@ -205,7 +205,7 @@ def test_search_keywords_glossary_authorized_table_populates_name_and_descriptio
         "related_tables": [["cat.schema.tab"]],
     })
     with patch("src.db.queries._base_run_query", side_effect=[empty_kw, glossary_df]) as mock_run:
-        with patch("src.db.queries.get_authorized_table_names", return_value={"cat.schema.tab"}):
+        with patch("src.db.queries.fetch_authorized_tables", return_value=pd.DataFrame({"full_name": ["cat.schema.tab"]})):
             with patch("src.db.queries.is_demo_mode", return_value=False):
                 res = _search_keywords("churn", ("group1",))
                 assert res is not None and not res.empty

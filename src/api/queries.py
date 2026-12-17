@@ -11,7 +11,7 @@ from typing import Optional
 import pandas as pd
 
 from src.config import CATALOG_CACHE, SCHEMA_CACHE
-from src.db.duckdb_adapter import _duckdb_available
+from src.db.duckdb_adapter import CatalogUnavailableError, _duckdb_available
 from src.db.queries import _base_run_query
 
 
@@ -58,6 +58,25 @@ def _overrides_tables() -> tuple[str, str]:
         f"{CATALOG_CACHE}.{SCHEMA_CACHE}.table_metadata_overrides",
         f"{CATALOG_CACHE}.{SCHEMA_CACHE}.business_name_overrides",
     )
+
+
+def authorized_names(groups: tuple[str, ...], names: tuple[str, ...]) -> list[str]:
+    """Return only existing, requested names visible to these principals."""
+    if not names:
+        return []
+    ph, params = _group_clause(groups)
+    placeholders = ", ".join(f"%(name_{i})s" for i in range(len(names)))
+    params.update({f"name_{i}": name for i, name in enumerate(names)})
+    rows = _base_run_query(f"""
+        SELECT DISTINCT m.full_name
+        FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata m
+        JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p ON m.full_name = p.table_full_name
+        WHERE m.full_name IN ({placeholders})
+          AND (p.principal IN ({ph}) OR p.principal = 'SELECT_ALL_USERS')
+    """, params, cache=False)  # nosec B608
+    if rows is None:
+        raise CatalogUnavailableError("Dictionary catalog unavailable")
+    return rows["full_name"].tolist() if not rows.empty else []
 
 
 def get_authorized_tables(groups: tuple[str, ...]) -> pd.DataFrame:

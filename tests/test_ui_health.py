@@ -184,6 +184,30 @@ def test_render_schema_coverage_with_data():
         _render_schema_coverage(df)
         mock_dataframe.assert_called_once()
 
+
+def test_health_catalog_filter_preserves_total_diagnostics(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    def dashboard():
+        from src.ui.cards.health import render_health
+        render_health(("finance",), access_is_current=lambda: True)
+
+    stats = pd.DataFrame([
+        {"catalog_name": "main", "schema_name": "finance", "total": 2, "described": 1},
+        {"catalog_name": "other", "schema_name": "payroll", "total": 4, "described": 3},
+    ])
+    monkeypatch.setattr("src.ui.cards.health._get_table_health_stats", lambda groups: stats)
+    monkeypatch.setattr("src.ui.cards.health._get_column_health_stats", lambda groups: (0, 0))
+    monkeypatch.setattr("src.ui.cards.health._get_undocumented_priority", lambda groups: pd.DataFrame())
+
+    at = AppTest.from_function(dashboard).run()
+    assert at.dataframe[0].value["catalog_name"].tolist() == ["other", "main"]
+
+    at.selectbox(key="dd_health_catalog").select("main").run()
+    assert at.dataframe[0].value["catalog_name"].tolist() == ["main"]
+    assert any("4 of 6 described" in message.value for message in at.markdown)
+    assert not at.exception
+
 def test_get_table_health_stats_demo():
     from src.ui.cards.health import _get_table_health_stats
     with patch("src.ui.cards.health.is_demo_mode", return_value=True):

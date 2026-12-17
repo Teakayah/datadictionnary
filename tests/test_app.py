@@ -221,7 +221,8 @@ class TestSearch:
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        at.selectbox(key="catalog_search").select("customers").run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         cursor = get_db_cursor()
@@ -238,7 +239,8 @@ class TestSearch:
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        at.selectbox(key="catalog_search").select("customers").run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         cursor = get_db_cursor()
@@ -260,7 +262,8 @@ class TestSearch:
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        at.selectbox(key="catalog_search").select("customers").run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         cursor = get_db_cursor()
@@ -271,13 +274,13 @@ class TestSearch:
             "finance_dept_id not in group params — permission filter may be bypassable"
         )
 
-    def test_search_results_show_selectbox(self):
-        """A selectbox for search must appear."""
+    def test_search_tab_shows_autocomplete(self):
+        """The catalog Search tab mounts the autocomplete component."""
         sql_returns(make_tables_df())
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        assert len(at.selectbox) >= 1, "No selectbox found for search"
+        assert any(el.proto.component_name == "dd_search_autocomplete" for el in at.get("bidi_component"))
 
     def test_search_exception_shows_generic_error(self, monkeypatch):
         """When an exception occurs during query execution, the UI must show
@@ -291,9 +294,12 @@ class TestSearch:
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        at.selectbox(key="catalog_search").select("customers").run()
-
         assert any("Error loading catalog" in msg.value for msg in at.error)
+
+        at.session_state["catalog_search"] = "customers"
+        at.run()
+
+        assert any("Error displaying details" in msg.value for msg in at.error)
 
         for e in at.error:
             assert "SECRET_DB_ERROR_123" not in e.value, "Exception details leaked in st.error"
@@ -334,13 +340,14 @@ class TestTableDetail:
     def _EMPTY_COMMENTS():
         return pd.DataFrame(columns=["comment_id", "comment_text", "author_name", "author_email", "created_at"])
 
-    def _run_with_table_selected(self, *dataframes) -> AppTest:
-        """Run app with SQL mocks (DataFrames in call order), then type 'customers'."""
-        sql_returns(*dataframes)
+    def _run_with_table_selected(self, *dataframes, sql_side_effect=None) -> AppTest:
+        """Run the app with SQL mocks, then type 'customers'."""
+        sql_returns(*dataframes, side_effect=sql_side_effect)
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        at.selectbox(key="catalog_search").select("customers").run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         return at
@@ -371,19 +378,17 @@ class TestTableDetail:
     def test_column_query_uses_three_part_full_name(self, monkeypatch):
         """The columns query param must be the 3-part full_name."""
         monkeypatch.setenv("DEMO_DATA", "false")
-        # 1: get_authorized_tables (load)
-        # 2: get_authorized_tables (select)
-        # 3: get_authorized_tables (rerun after button click)
-        # 4: search_all_metadata (details)
-        # 5: get_column_business_names
-        # 6: columns_metadata
-        self._run_with_table_selected(
-            make_tables_df(), make_tables_df(), make_tables_df(), make_tables_df(),
-            TestTableDetail._EMPTY_OVERRIDES(), make_columns_df(),
-            TestTableDetail._EMPTY_STEWARD(), TestTableDetail._EMPTY_COMMENTS(),
-            make_grants_df(), make_lineage_df(), make_related_df(),
-        )
         cursor = get_db_cursor()
+
+        def rows_for_query():
+            sql, params = cursor.execute.call_args.args
+            if "columns_metadata" in sql and "table_full_name" in (params or {}):
+                return make_columns_df()
+            if "tables_metadata m" in sql and "permissions_cache p" in sql:
+                return make_tables_df()
+            return pd.DataFrame()
+
+        self._run_with_table_selected(sql_side_effect=rows_for_query)
         for call_args in cursor.execute.call_args_list:
             sql = call_args[0][0]
             if "columns_metadata" in sql and len(call_args[0]) > 1:
@@ -392,6 +397,25 @@ class TestTableDetail:
                     assert params["table_full_name"] == "main.analytics.customers"
                     return
         pytest.fail("Could not find columns_metadata query with table_full_name param")
+
+    def test_single_search_hit_opens_detail_and_tracks_once(self, monkeypatch):
+        from unittest.mock import Mock
+
+        record = Mock()
+        show_detail = Mock()
+        monkeypatch.setattr("src.pages.search.get_authorized_tables", Mock(return_value=make_tables_df()))
+        monkeypatch.setattr("src.pages.search.search_all_metadata", Mock(return_value=make_tables_df()))
+        monkeypatch.setattr("src.pages.search.track_search", record)
+        monkeypatch.setattr("src.pages.search._render_detail_panel", show_detail)
+
+        at = authenticated_app().run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
+
+        assert not at.exception
+        assert at.query_params["table"] == ["main.analytics.customers"]
+        show_detail.assert_called_once()
+        record.assert_called_once()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -593,20 +617,7 @@ class TestRealAuth:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class TestLineageAndRelated:
-    """Tests for § Lineage & Related Tables and § Group Permissions in the
-    detail pane (2-column layout).
-
-    The query order when a search term is typed is:
-      1. search_all_metadata       → tables_metadata JOIN permissions_cache (UNION)
-      2. get_column_business_names → business_name_overrides (bulk fetch, uncached)
-      3. columns_metadata
-      4. get_table_steward         → tables_metadata.steward_email (uncached)
-      5. get_table_comments        → comments table (uncached)
-      6. permissions_cache (grants)
-      7. lineage_cache
-      8. related tables (UNION query)
-    sql_returns() must be called with all 8 DataFrames in that order.
-    """
+    """Tests for permissions, downstream impact, and on-demand lineage and related tables."""
 
     def _EMPTY_LINEAGE(self, cursor=None): return pd.DataFrame(columns=["direction", "entity_full_name", "entity_type"])
     def _EMPTY_RELATED(self, cursor=None): return pd.DataFrame(columns=["full_name", "table_name", "catalog_name", "schema_name", "relationship"])
@@ -632,7 +643,10 @@ class TestLineageAndRelated:
             sql = ""
             if cursor.execute.call_args_list:
                 sql = cursor.execute.call_args_list[-1][0][0]
-            
+            if "AS relationship" in sql and "columns_metadata" in sql:
+                return related_df if related_df is not None else self._EMPTY_RELATED()
+            if "lineage_cache" in sql:
+                return lineage_df if lineage_df is not None else self._EMPTY_LINEAGE()
             if "permissions_cache" in sql and "tables_metadata" in sql:
                 return tables_df if tables_df is not None else make_tables_df()
             if "tables_metadata" in sql:
@@ -641,10 +655,6 @@ class TestLineageAndRelated:
                 return columns_df if columns_df is not None else make_columns_df()
             if "permissions_cache" in sql:
                 return grants_df if grants_df is not None else make_grants_df()
-            if "lineage_cache" in sql:
-                return lineage_df if lineage_df is not None else self._EMPTY_LINEAGE()
-            if "UNION" in sql and "columns_metadata" in sql:
-                return related_df if related_df is not None else self._EMPTY_RELATED()
             if "business_name_overrides" in sql:
                 return self._EMPTY_OVERRIDES()
             if "comments" in sql:
@@ -655,7 +665,8 @@ class TestLineageAndRelated:
         at = authenticated_app()
         at.query_params["tab"] = "search"
         at.run()
-        at.selectbox(key="catalog_search").select("customers").run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         return at
@@ -696,16 +707,24 @@ class TestLineageAndRelated:
     # ── § Lineage & Related ──────────────────────────────────────────────────
 
     def test_lineage_graph_rendered_when_data_available(self, monkeypatch):
-        """§ Lineage must render a vis.js graph (via components.html)
-        when lineage data exists."""
+        """The graph and related table queries run after opening the lineage section."""
         lineage = make_lineage_df(
             upstreams=["raw.source.orders_raw"],
             downstreams=["prod.analytics.orders_fact"],
         )
         at = self._run_with_detail(monkeypatch, lineage_df=lineage)
-        html = _html(*at.markdown)
-        # The section header should be present
-        assert "Lineage" in html
+        assert any("§ Downstream impact" in md.value for md in at.markdown)
+        assert not any("§ Lineage</span>" in md.value and "dd-section-count" in md.value for md in at.markdown)
+        queries_before = [call.args[0] for call in get_db_cursor().execute.call_args_list]
+        assert not any("AS relationship" in sql or "lineage_tree AS" in sql for sql in queries_before)
+
+        at.toggle(key="dd_show_lineage_main.analytics.customers").set_value(True).run()
+
+        assert not at.exception
+        assert any("§ Lineage" in md.value and "dd-section-count" in md.value for md in at.markdown)
+        queries_after = [call.args[0] for call in get_db_cursor().execute.call_args_list]
+        assert any("AS relationship" in sql for sql in queries_after)
+        assert any("lineage_tree AS" in sql for sql in queries_after)
 
     def test_related_tables_renders_cards(self, monkeypatch):
         """§ Related tables must render dd-related-card elements when data exists."""
@@ -717,9 +736,8 @@ class TestLineageAndRelated:
             "relationship": "Same schema",
         }])
         at = self._run_with_detail(monkeypatch, related_df=related)
-        html = _html(*at.markdown)
-        assert "dd-related-card" in html
-        assert "customers" in html
+        at.toggle(key="dd_show_lineage_main.analytics.customers").set_value(True).run()
+        assert any('class="dd-related-card"' in md.value and "customers" in md.value for md in at.markdown)
 
     def test_related_table_open_button_present(self, monkeypatch):
         """Each related table card must render an 'Open →' navigation button."""
@@ -731,6 +749,7 @@ class TestLineageAndRelated:
             "relationship": "Same schema",
         }])
         at = self._run_with_detail(monkeypatch, related_df=related)
+        at.toggle(key="dd_show_lineage_main.analytics.customers").set_value(True).run()
         open_buttons = [b for b in at.button if b.label == "Open \u2192"]
         assert len(open_buttons) >= 1, "Expected 'Open \u2192' button for related table card"
 

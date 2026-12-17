@@ -138,7 +138,8 @@ def test_dictionary_smoke_journey_handoff_theme_tab_return_search_preview(monkey
         assert "demo_handoff" not in at.query_params
 
         # 3. Single authorized search match auto-opens detail panel directly & Preview works
-        at.selectbox(key="catalog_search").set_value("encumbrances").run()
+        at.session_state["catalog_search"] = "encumbrances"
+        at.run()
         assert not at.exception
         assert at.session_state["_dd_sticky_nav"] == "research_org.finance.encumbrances"
         assert not [b for b in at.button if b.key and b.key.startswith("view_")]

@@ -141,10 +141,8 @@ class TestBusinessNameAccess:
         monkeypatch.setenv("DEMO_DATA", "true")
         at = authenticated_app()
         at.run()
-        if "catalog_search" in [k.key for k in at.selectbox if k.key]:
-            at.selectbox(key="catalog_search").select(TABLE_NAME).run()
-        elif len(at.selectbox) > 0:
-            at.selectbox[0].select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
 
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
@@ -197,7 +195,8 @@ class TestBusinessNameEditorUI:
         monkeypatch.setenv("TESTING_NO_MAX_CHARS", "true")
         at = authenticated_app()
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         return at
@@ -241,7 +240,8 @@ class TestBusinessNameEditorUI:
         at = authenticated_app()
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -297,7 +297,8 @@ class TestBusinessNameSave:
         monkeypatch.setenv("TESTING_NO_MAX_CHARS", "true")
         at = authenticated_app()
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         next(b for b in at.button if b.label == "✎").click().run()
@@ -356,7 +357,8 @@ class TestBusinessNameSave:
             }
         }
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -376,7 +378,8 @@ class TestBusinessNameSave:
 
         at = authenticated_app()
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -415,7 +418,8 @@ class TestBusinessNameEdgeCases:
             }
         }
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -440,7 +444,8 @@ class TestBusinessNameValidation:
 
         at = authenticated_app()
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -461,7 +466,8 @@ class TestBusinessNameValidation:
         at = authenticated_app()
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         inp = next(t for t in at.text_input if "col_biz_name" in t.key)
@@ -490,7 +496,8 @@ class TestBusinessNameValidation:
         at = authenticated_app()
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         inp = next(t for t in at.text_input if "col_biz_name" in t.key)
@@ -515,7 +522,8 @@ class TestBusinessNameValidation:
         at = authenticated_app()
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         inp = next(t for t in at.text_input if "col_biz_name" in t.key)
@@ -540,7 +548,8 @@ class TestBusinessNameValidation:
         at = authenticated_app()
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -560,7 +569,8 @@ class TestBusinessNameValidation:
         at = authenticated_app()
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 
@@ -602,7 +612,8 @@ class TestBusinessNameAudit:
         }
         at.session_state["dd_col_edit_mode"] = EDIT_KEY
         at.run()
-        at.selectbox(key="catalog_search").select(TABLE_NAME).run()
+        at.session_state["catalog_search"] = TABLE_NAME
+        at.run()
         if len(at.button) > 0 and any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
 

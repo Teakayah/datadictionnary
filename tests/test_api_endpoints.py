@@ -21,6 +21,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
+import duckdb
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
@@ -132,23 +133,85 @@ def test_health_ready_returns_200(client):
     assert resp.json() == {"status": "ok"}
 
 
-def test_write_behind_readiness_waits_for_catalog_and_user_data(client, monkeypatch, tmp_path):
+@pytest.fixture()
+def duckdb_catalog_paths(monkeypatch, tmp_path):
+    from src.db import duckdb_adapter
+
+    catalog = tmp_path / "catalog.duckdb"
+    snapshot = tmp_path / "user-data.duckdb"
+    monkeypatch.setenv("DEMO_DATA", "false")
+    monkeypatch.setenv("WRITE_BEHIND_ENABLED", "false")
+    monkeypatch.setattr(duckdb_adapter, "DUCKDB_PATH", str(catalog))
+    monkeypatch.setattr(duckdb_adapter, "USER_DATA_PATH", str(snapshot))
+    duckdb_adapter._get_shared_duckdb_connection.clear()
+    yield catalog, snapshot
+    duckdb_adapter._get_shared_duckdb_connection.clear()
+
+
+def _create_search_catalog(path):
+    with duckdb.connect(str(path)) as connection:
+        connection.execute("CREATE SCHEMA dictionary_cache")
+        connection.execute("CREATE TABLE dictionary_cache.tables_metadata (full_name VARCHAR)")
+        connection.execute("CREATE TABLE dictionary_cache.columns_metadata (table_full_name VARCHAR)")
+        connection.execute("CREATE TABLE dictionary_cache.permissions_cache (principal VARCHAR)")
+        connection.execute("CREATE TABLE dictionary_cache.data_quality_cache (table_full_name VARCHAR)")
+
+
+def test_api_lifespan_warms_duckdb_before_a_request(duckdb_catalog_paths):
+    from src.db import duckdb_adapter
+
+    catalog, _ = duckdb_catalog_paths
+    _create_search_catalog(catalog)
+    with TestClient(app) as client:
+        assert duckdb_adapter._shared_connection is not None
+        assert client.get("/health/ready").status_code == 200
+
+
+def test_api_ready_recovers_after_invalid_catalog_is_replaced(duckdb_catalog_paths):
+    catalog, _ = duckdb_catalog_paths
+    duckdb.connect(str(catalog)).close()
+    with TestClient(app) as client:
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code == 503
+
+        replacement = catalog.with_name("replacement.duckdb")
+        _create_search_catalog(replacement)
+        replacement.replace(catalog)
+        assert client.get("/health/ready").status_code == 200
+
+
+def test_streamlit_write_behind_requires_working_catalog(monkeypatch, duckdb_catalog_paths):
+    from src import streamlit_app
+
+    catalog, snapshot = duckdb_catalog_paths
+    duckdb.connect(str(catalog)).close()
+    duckdb.connect(str(snapshot)).close()
+    monkeypatch.setenv("WRITE_BEHIND_ENABLED", "true")
+    monkeypatch.setattr(streamlit_app, "streamlit_main", lambda *_a, **_kw: pytest.fail("Server started"))
+    with pytest.raises(RuntimeError, match="Dictionary search catalog is not ready"):
+        streamlit_app.main()
+
+
+def test_write_behind_readiness_waits_for_catalog_and_user_data(client, monkeypatch, duckdb_catalog_paths):
     from platform_core.db import build_snapshot_db
     from platform_core.redis_client import InMemoryRedisClient
     from src.api.routers import health
     from src.db.write_behind import DictionaryWriteBehindRuntime
 
-    catalog = tmp_path / "catalog.duckdb"
-    snapshot = tmp_path / "user-data.duckdb"
+    catalog, snapshot = duckdb_catalog_paths
     runtime = DictionaryWriteBehindRuntime(redis_client=InMemoryRedisClient(), snapshot_path=snapshot)
-    monkeypatch.setattr(health, "DUCKDB_PATH", str(catalog))
     monkeypatch.setattr(health, "write_behind_active", lambda: True)
     monkeypatch.setattr(health, "get_write_behind_runtime", lambda: runtime)
     assert client.get("/health/live").status_code == 200
     assert client.get("/health/ready").status_code == 503
-    build_snapshot_db(catalog, {}, "2026-12-01T00:00:00+00:00")
+    _create_search_catalog(catalog)
     assert client.get("/health/ready").status_code == 503
-    build_snapshot_db(snapshot, {}, "2026-12-01T00:00:00+00:00")
+    build_snapshot_db(
+        snapshot, {"table_metadata_overrides": [], "business_name_overrides": []}, "2026-12-01T00:00:00+00:00",
+        table_columns={table: {"table_full_name": "VARCHAR"} for table in (
+            "table_metadata_overrides", "business_name_overrides",
+        )},
+    )
     try:
         assert client.get("/health/ready").status_code == 200
     finally:
@@ -452,3 +515,37 @@ def test_tables_list_and_detail_return_enriched_fields(client):
     assert detail["dq_status"] == "passed"
     assert detail["table_type"] == "TABLE"
     assert detail["updated_at"] == "2026-01-01"
+
+
+def test_link_authorization_rechecks_grants_and_binds_names(client, monkeypatch):
+    from src.db.duckdb_adapter import _to_duckdb_sql
+    url = "/api/v1/tables/authorized-names"
+    with duckdb.connect() as db:
+        db.execute("""
+            ATTACH ':memory:' AS data_governance;
+            CREATE SCHEMA data_governance.dictionary_cache;
+            CREATE TABLE data_governance.dictionary_cache.tables_metadata AS
+              SELECT * FROM (VALUES ('a.b.one'), ('a.b.two'), ('a.b.three'), ('a.b.other')) t(full_name);
+            CREATE TABLE data_governance.dictionary_cache.permissions_cache AS
+              SELECT * FROM (VALUES ('a.b.one','group-a'), ('a.b.two','group-b'),
+                ('a.b.three','SELECT_ALL_USERS'), ('a.b.other','group-a')) t(table_full_name, principal);
+        """)
+        def execute(sql, params, *, cache):
+            assert cache is False
+            return db.cursor().execute(*_to_duckdb_sql(sql, params)).fetchdf()
+
+        monkeypatch.setattr("src.api.queries._base_run_query", execute)
+        payload = {"names": ["a.b.one", "a.b.one", "a.b.two", "a.b.three", "a.b.'%"]}
+        response = client.post(url, json=payload)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert sorted(response.json()) == ["a.b.one", "a.b.three"]
+        db.execute("DELETE FROM data_governance.dictionary_cache.permissions_cache WHERE principal='group-a'")
+        assert client.post(url, json=payload).json() == ["a.b.three"]
+    for invalid in ([], ["x"] * 101, ["x" * 1025]):
+        assert client.post(url, json={"names": invalid}).status_code == 422
+    assert client.post(url, json={**payload, "groups": ["group-b"]}).status_code == 422
+
+
+def test_link_authorization_requires_auth(client_no_auth):
+    assert client_no_auth.post("/api/v1/tables/authorized-names", json={"names": ["a.b.c"]}).status_code == 401

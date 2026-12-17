@@ -76,19 +76,30 @@ def _switch_locale(page: Page, locale: str) -> bool:
     return bool(clicked)
 
 
-def _select_first_table(page: Page) -> bool:
-    box = page.locator('[data-testid="stSelectbox"] input').first
-    box.click()
+def _wait_for_suggestions(page: Page) -> None:
+    options = page.locator('#dd-catalog-suggestions [role=option]').first
     _wait(page, 700)
-    first_opt = page.locator('[data-testid="stSelectboxVirtualDropdown"] li').first
+    if not options.is_visible():
+        # The small standalone demo has analytics tables but no budget data.
+        page.locator('#dd-catalog-search').fill("analytics")
+        _wait(page, 700)
+
+
+def _select_first_table(page: Page) -> bool:
+    box = page.locator('#dd-catalog-search')
+    box.fill("budget")
+    _wait_for_suggestions(page)
+    first_opt = page.locator('#dd-catalog-suggestions [role=option]').first
     if not first_opt.is_visible():
         return False
-    first_opt.click()
+    box.press("Enter")
     _wait(page)
     return True
 
 
 def _open_first_detail(page: Page) -> bool:
+    if page.locator('[class*="st-key-dd_show_lineage_"]').first.is_visible():
+        return True
     btn = page.locator('button:has-text("View details"), button:has-text("Voir les détails")').first
     if not btn.is_visible():
         return False
@@ -111,15 +122,15 @@ def capture_search(page: Page, out: Path) -> None:
     _nav(page, "search")
     _shot(page, out, "02_search_empty")
 
-    box = page.locator('[data-testid="stSelectbox"] input').first
-    box.click()
-    _wait(page, 700)
+    box = page.locator('#dd-catalog-search')
+    box.fill("budget")
+    _wait_for_suggestions(page)
     _shot(page, out, "03_search_autocomplete")
 
-    first_opt = page.locator('[data-testid="stSelectboxVirtualDropdown"] li').first
+    first_opt = page.locator('#dd-catalog-suggestions [role=option]').first
     if not first_opt.is_visible():
         return
-    first_opt.click()
+    box.press("Enter")
     _wait(page)
     _shot(page, out, "04_search_results_cards")
 
@@ -142,6 +153,10 @@ def capture_search(page: Page, out: Path) -> None:
     # Lineage graph — rendered in a Streamlit component iframe; scroll to it,
     # grab the canvas through the frame, click a neighbour node, screenshot.
     print("  ── Lineage graph interactivity")
+    toggle = page.locator('[class*="st-key-dd_show_lineage_"]').first
+    if not toggle.locator('input').is_checked():
+        toggle.locator('label').first.click()
+    page.locator('[class*="st-key-lin_vis_"]').first.wait_for()
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
     _wait(page, 1500)
     _shot(page, out, "08a_lineage_graph_initial")
@@ -275,14 +290,14 @@ def capture_french(page: Page, out: Path) -> None:
     _shot(page, out, "20_fr_search_empty")
 
     # Autocomplete
-    box = page.locator('[data-testid="stSelectbox"] input').first
-    box.click()
-    _wait(page, 700)
+    box = page.locator('#dd-catalog-search')
+    box.fill("budget")
+    _wait_for_suggestions(page)
     _shot(page, out, "21_fr_search_autocomplete")
 
-    first_opt = page.locator('[data-testid="stSelectboxVirtualDropdown"] li').first
+    first_opt = page.locator('#dd-catalog-suggestions [role=option]').first
     if first_opt.is_visible():
-        first_opt.click()
+        box.press("Enter")
         _wait(page)
         _shot(page, out, "22_fr_search_results_cards")
 

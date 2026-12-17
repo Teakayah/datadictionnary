@@ -15,6 +15,7 @@ POST /mcp                                MCP Streamable HTTP endpoint
 GET  /docs                               OpenAPI UI
 """
 from __future__ import annotations
+import asyncio
 import json
 import logging
 import os
@@ -25,6 +26,8 @@ from platform_core.middleware import build_cors_origins, register_platform_middl
 
 from src.api.auth import _validate_auth_config, validate_token
 from src.api.routers import admin, browser_auth, health, lineage, search, tables
+from src.db.duckdb_adapter import warm_search_catalog
+from src.db.write_behind import write_behind_active
 from src.mcp_server.server import _current_user, mcp
 
 # Ensure multi-worker / multi-pod API instances attach user_data in read-only mode by default.
@@ -39,6 +42,11 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     _validate_auth_config()
     browser_auth.browser_auth()
+    try:
+        await asyncio.to_thread(warm_search_catalog, required=write_behind_active())
+    except Exception as exc:
+        # Keep probes available while a missing snapshot is being provisioned.
+        logger.warning("Could not warm the Dictionary catalog (%s).", type(exc).__name__)
     yield
 
 

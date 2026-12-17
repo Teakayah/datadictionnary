@@ -239,7 +239,9 @@ class TestSearchInput:
     """SC 1.3.1 — Search input must have a descriptive label."""
 
     def test_search_tab_has_labelled_input(self):
-        """Search tab must have at least one labelled interactive input (text or select)."""
+        """The catalog combobox exposes a localized name and its controlled listbox."""
+        import json
+
         empty = pd.DataFrame(columns=[
             "full_name", "catalog_name", "schema_name", "table_name",
             "table_description", "table_type", "updated_at",
@@ -249,16 +251,14 @@ class TestSearchInput:
         at.query_params["tab"] = "search"
         at.run()
         assert not at.exception, f"Exception: {at.exception}"
-        # The search tab uses text_input or selectbox depending on the implementation
-        all_inputs = list(at.text_input) + list(at.selectbox)
-        assert len(all_inputs) > 0, \
-            "No interactive inputs (text_input or selectbox) found on the search tab"
-        labelled = [
-            i for i in all_inputs
-            if i.label and i.label.strip()
-        ]
-        assert len(labelled) > 0, \
-            "Search tab has no labelled inputs (WCAG SC 1.3.1)"
+        component = next(
+            element.proto for element in at.get("bidi_component")
+            if element.proto.component_name == "dd_search_autocomplete"
+        )
+        assert json.loads(component.json)["label"] == "Search"
+        assert 'role="combobox"' in component.html_content
+        assert 'aria-controls="dd-catalog-suggestions"' in component.html_content
+        assert 'id="dd-catalog-suggestions" role="listbox"' in component.html_content
 
 
 # ── 1.11  Locale key parity ───────────────────────────────────────────────────

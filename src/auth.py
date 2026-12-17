@@ -50,6 +50,7 @@ from platform_core.auth import (
     sanitize_return_to,
 )
 from platform_core.redis_client import get_redis_client
+from platform_ui.state import run_async
 
 from src.config import (
     CLIENT_ID, AUTHORITY, CLIENT_SECRET, SCOPE, REDIRECT_URI, TENANT_ID, MOCK_DEPT, is_demo_mode,
@@ -538,6 +539,47 @@ def _restore_deep_link_params() -> None:
                 st.query_params[key] = vals[0]
 
 
+def _same_browser_session(session_id: str, session: dict) -> bool:
+    return (
+        st.session_state.get("_platform_browser_session") == session_id
+        and st.session_state.get("user_oid") == session["oid"]
+    )
+
+
+def _has_fresh_auth_token() -> bool:
+    expires_at = st.session_state.get("token_expires_at", 0)
+    return bool(
+        st.session_state.get("auth_token") is not None
+        and expires_at
+        and time.time() < expires_at - TOKEN_REFRESH_BUFFER_S
+    )
+
+
+def _shared_browser_groups(auth, session: dict) -> list[str]:
+    if not session["groups_overage"]:
+        return session["groups"]
+    try:
+        return run_async(auth.groups(session))
+    except Exception as exc:
+        logging.warning("Could not verify browser group membership (%s).", type(exc).__name__)
+        return []
+
+
+def can_continue_authenticated_run() -> bool:
+    """Check whether a partial rerun can proceed without the full sign-in flow."""
+    auth = browser_auth()
+    if auth is None:
+        return _has_fresh_auth_token()
+    session_id = st.context.cookies.get(auth.session_cookie, "")
+    if not session_id or st.session_state.get("_platform_browser_session") != session_id:
+        return False
+    session = auth.manager.get_session(session_id)
+    return bool(
+        session and _same_browser_session(session_id, session)
+        and set(_shared_browser_groups(auth, session)) == set(st.session_state.get("user_groups") or ())
+    )
+
+
 def _check_shared_browser_auth(auth) -> None:
     session_id = st.context.cookies.get(auth.session_cookie, "")
     session = auth.manager.get_session(session_id)
@@ -549,21 +591,16 @@ def _check_shared_browser_auth(auth) -> None:
         st.stop()
         return
 
-    if st.session_state.get("_platform_browser_session") != session_id:
+    new_session = not _same_browser_session(session_id, session)
+    if new_session:
         _clear_auth_session()
         st.session_state["_platform_browser_session"] = session_id
         st.session_state.authenticated = True
         st.session_state.user_oid = session["oid"]
         st.session_state.user_name = session["name"]
         st.session_state.user_email = session["email"]
-        groups = session["groups"]
-        if session["groups_overage"]:
-            result = auth.manager.acquire_token_silent(session_id, ("User.Read",))
-            if result:
-                groups = _resolve_user_groups(
-                    {"oid": session["oid"], "_claim_names": {"groups": "src1"}}, result["access_token"]
-                )
-        st.session_state.user_groups = groups
+    st.session_state.user_groups = _shared_browser_groups(auth, session)
+    if new_session:
         from src.personalization import _sync_prefs_to_session
 
         _sync_prefs_to_session()
@@ -590,8 +627,7 @@ def check_auth():
         return
     # ── Step 1 & 2: existing session ─────────────────────────────────────────
     if st.session_state.get("auth_token") is not None:
-        expires_at = st.session_state.get("token_expires_at", 0)
-        if expires_at and time.time() < expires_at - TOKEN_REFRESH_BUFFER_S:
+        if _has_fresh_auth_token():
             # Token is still fresh — nothing to do.
             return
         # Token is expired or expiry unknown — try silent refresh first.

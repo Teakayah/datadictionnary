@@ -83,7 +83,8 @@ def test_deep_link_persists_on_select_clears_on_back_and_restores_on_refresh():
          patch("src.pages.search.track_search"), \
          patch("src.pages.search._pref_upsert"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         # Single authorized result auto-opens detail panel directly
         assert at.query_params["tab"] in ("search", ["search"])
@@ -300,7 +301,8 @@ def test_search_facets_and_configurable_pagination():
          patch("src.pages.search.search_all_metadata", return_value=df), \
          patch("src.pages.search.track_search"):
         at.run()
-        at.selectbox(key="catalog_search").set_value("tbl_0").run()
+        at.session_state["catalog_search"] = "tbl_0"
+        at.run()
 
         # Default page size 25 -> 25 cards on page 1
         assert len([b for b in at.button if b.key and b.key.startswith("view_")]) == 25

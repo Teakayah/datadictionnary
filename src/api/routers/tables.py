@@ -1,15 +1,20 @@
 from __future__ import annotations
 import asyncio
+from typing import Annotated
+
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
+from platform_core.performance import Operation, measure
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.api import queries
 from src.api.auth import AuthenticatedUser
 from src.api.deps import get_current_user
 from src.api.models import ColumnInfo, TableDetail, TableSummary
 from src.cache import redis_cache
+from src.db.duckdb_adapter import CatalogUnavailableError
 
 router = APIRouter(prefix="/tables", tags=["tables"])
 
@@ -35,6 +40,29 @@ def _normalize_table_summary_row(row: dict) -> dict:
         schema_name = str(cleaned.get("schema_name") or "")
         cleaned["domain"] = schema_name.title() or None
     return cleaned
+
+
+class TableAccessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    names: list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] = Field(
+        min_length=1, max_length=100
+    )
+
+
+@router.post("/authorized-names", response_model=list[str])
+async def authorized_names(body: TableAccessRequest, user: AuthenticatedUser = Depends(get_current_user)):
+    """Check visible links against current grants without the catalog response cache."""
+    groups = redis_cache.normalize_groups(user.groups)
+    names = tuple(dict.fromkeys(body.names))
+    with measure(Operation.DICTIONARY_ACCESS) as sample:
+        sample.items = len(names)
+        try:
+            allowed = await asyncio.to_thread(queries.authorized_names, groups, names)
+        except CatalogUnavailableError as exc:
+            raise HTTPException(status_code=503, detail="Catalog unavailable") from exc
+        response = JSONResponse(content=allowed, headers={"Cache-Control": "no-store"})
+        sample.response_bytes = len(response.body)
+        return response
 
 
 @router.get("", response_model=list[TableSummary])

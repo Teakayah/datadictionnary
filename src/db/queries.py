@@ -429,6 +429,18 @@ def get_glossary_terms() -> pd.DataFrame:
 
 @st.cache_data(ttl="1h", show_spinner=False)
 def get_authorized_tables(groups):
+    """Return cached authorized metadata to pages that use the catalog cache."""
+    return fetch_authorized_tables(groups, cache=True)
+
+
+def fetch_authorized_tables(
+    groups,
+    *,
+    cache: bool = False,
+    search_options: bool = False,
+    full_names: tuple[str, ...] | None = None,
+    limit: int | None = None,
+):
     """Retrieve metadata for tables the user is authorized to access.
 
     Implements row-level access control by joining the tables metadata with
@@ -438,13 +450,41 @@ def get_authorized_tables(groups):
 
     Args:
         groups (list or tuple): A list or tuple of Entra ID group object IDs for the user.
+        cache: Enable the Databricks query cache for existing catalog consumers.
+        search_options: Limit the projection to table names and identifiers.
+        full_names: Optionally restrict the query to the given canonical identifiers.
+        limit: Optionally bound the number of rows returned.
 
     Returns:
         pd.DataFrame: A pandas DataFrame containing authorized table metadata.
     """
+    if full_names == ():
+        return pd.DataFrame(columns=["full_name", "table_name"])
     if is_demo_mode():
-        return _DEMO_TABLES
+        if not search_options and full_names is None and limit is None:
+            return _DEMO_TABLES
+        tables = _demo_search_tables(groups)
+        if full_names is not None:
+            tables = tables[tables["full_name"].isin(full_names)]
+        if search_options:
+            tables = tables[["full_name", "table_name"]]
+        return tables if limit is None else tables.head(limit)
     group_placeholders, params = _build_auth_filters(groups)
+    catalog = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    source = f"""FROM {catalog}.tables_metadata m
+        JOIN {catalog}.permissions_cache p ON m.full_name = p.table_full_name"""
+    permission_filter = f"WHERE (p.principal IN ({group_placeholders}) OR p.principal = 'SELECT_ALL_USERS')"
+    if full_names is not None:
+        names = ", ".join(f"%(full_name_{index})s" for index in range(len(full_names)))
+        params.update({f"full_name_{index}": value for index, value in enumerate(full_names)})
+        permission_filter += f" AND m.full_name IN ({names})"
+    limit_clause = "" if limit is None else f"LIMIT {int(limit)}"
+    if search_options:
+        return run_query(
+            f"SELECT DISTINCT m.full_name, m.table_name {source} {permission_filter} {limit_clause}",  # nosec B608
+            params, cache=cache,
+        )
+
     _table_overrides_tbl = _get_override_table_name("table_metadata")
 
     sql_query = (
@@ -459,17 +499,16 @@ def get_authorized_tables(groups):
             m.updated_at,
             COALESCE(dq.dq_score, '') AS dq_score,
             COALESCE(dq.last_run_status, '') AS dq_status
-        FROM {CATALOG_CACHE}.{SCHEMA_CACHE}.tables_metadata m
-        JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.permissions_cache p
-          ON m.full_name = p.table_full_name
+        {source}
         LEFT JOIN {_table_overrides_tbl} o
           ON m.full_name = o.table_full_name
         LEFT JOIN {CATALOG_CACHE}.{SCHEMA_CACHE}.data_quality_cache dq
           ON m.full_name = dq.table_full_name
-        WHERE (p.principal IN ({group_placeholders}) OR p.principal = 'SELECT_ALL_USERS')
+        {permission_filter}
+        {limit_clause}
     """
     )  # nosec B608
-    df = run_query(sql_query, params)
+    df = run_query(sql_query, params, cache=cache)
     from src.db.write_behind import get_write_behind_runtime, write_behind_active
 
     if write_behind_active() and df is not None and not df.empty:
@@ -492,6 +531,57 @@ def get_authorized_tables(groups):
                     axis=1,
                 )
     return df
+
+
+TABLE_SUGGESTION_LIMIT = 10
+TABLE_SUGGESTION_MAX_LENGTH = 768
+
+
+def suggest_authorized_tables(text: str, groups: tuple[str, ...]) -> list[dict[str, str]]:
+    """Return a bounded, ranked list of visible canonical table identifiers."""
+    needle = text.strip().lower()
+    if not needle or len(needle) > TABLE_SUGGESTION_MAX_LENGTH:
+        return []
+
+    if is_demo_mode():
+        tables = _demo_search_tables(groups)[["full_name", "table_name"]]
+        names = tables["table_name"].str.lower()
+        qualified = tables["full_name"].str.lower()
+        matched = names.str.contains(needle, regex=False) | qualified.str.contains(needle, regex=False)
+        ranked = tables.assign(
+            rank=np.select(
+                [names == needle, qualified == needle, names.str.startswith(needle), qualified.str.startswith(needle)],
+                [0, 0, 1, 2],
+                default=3,
+            ),
+            sort_name=qualified,
+        )
+        records = ranked[matched].sort_values(["rank", "sort_name", "full_name"]).head(TABLE_SUGGESTION_LIMIT)
+        return records[["full_name", "table_name"]].to_dict("records")
+
+    group_ph, params = _build_auth_filters(groups)
+    params["needle"] = needle
+    catalog = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    sql = f"""
+        SELECT m.full_name, m.table_name
+        FROM {catalog}.tables_metadata m
+        WHERE (POSITION(%(needle)s IN LOWER(m.table_name)) > 0
+            OR POSITION(%(needle)s IN LOWER(m.full_name)) > 0)
+          AND EXISTS (
+            SELECT 1 FROM {catalog}.permissions_cache p
+            WHERE p.table_full_name = m.full_name
+              AND (p.principal IN ({group_ph}) OR p.principal = 'SELECT_ALL_USERS')
+          )
+        ORDER BY CASE
+            WHEN LOWER(m.table_name) = %(needle)s OR LOWER(m.full_name) = %(needle)s THEN 0
+            WHEN POSITION(%(needle)s IN LOWER(m.table_name)) = 1 THEN 1
+            WHEN POSITION(%(needle)s IN LOWER(m.full_name)) = 1 THEN 2
+            ELSE 3
+        END, LOWER(m.full_name), m.full_name
+        LIMIT {TABLE_SUGGESTION_LIMIT}
+    """  # nosec B608
+    result = run_query(sql, params, cache=False)
+    return [] if result is None else result.to_dict("records")
 
 
 def _visible_catalog_tables(groups: tuple[str, ...]) -> tuple[str, dict]:
@@ -749,7 +839,7 @@ def _fetch_metadata_for_fns(full_names: list[str], groups: tuple) -> pd.DataFram
         WHERE m.full_name IN (SELECT unnest(%(fns)s))
           AND (p.principal IN ({group_placeholders}) OR p.principal = 'SELECT_ALL_USERS')
     """
-    return run_query(sql, params)
+    return run_query(sql, params, cache=False)
 
 
 def _demo_search_tables(groups: tuple) -> pd.DataFrame:
@@ -893,7 +983,7 @@ def _search_keywords(query: str, groups: tuple):
     """  # nosec B608
 
     demo_mode = is_demo_mode()
-    sql_results = _demo_keyword_matches(query_lower, groups) if demo_mode else run_query(sql_query, params)
+    sql_results = _demo_keyword_matches(query_lower, groups) if demo_mode else run_query(sql_query, params, cache=False)
 
     if sql_results is not None and not sql_results.empty:
         sql_results = sql_results.drop(columns=["match_position", "source_description"], errors="ignore")
@@ -912,20 +1002,24 @@ def _search_keywords(query: str, groups: tuple):
     term_matches = []
     glossary_source = get_glossary_terms() if query else pd.DataFrame()
     if glossary_source is not None and not glossary_source.empty and query:
-        _allowed_fns = (
-            set(_demo_search_tables(groups)["full_name"]) if demo_mode else get_authorized_table_names(groups)
-        )
         query_lower = query.lower()
         mask = glossary_source["term"].fillna("").astype(str).str.lower().str.contains(
             query_lower, regex=False, na=False
         ) | glossary_source["definition"].fillna("").astype(str).str.lower().str.contains(
             query_lower, regex=False, na=False
         )
-        glossary_df = glossary_source[mask]
-        # ⚡ Bolt: Replace slow itertuples() and getattr() with fast native dictionary iteration
-        for row in glossary_df.to_dict("records"):
-            related_tables = _normalize_related_tables(row.get("related_tables", []))
-            target_table = next((name for name in related_tables if name in _allowed_fns), "")
+        glossary_rows = [
+            (row, _normalize_related_tables(row.get("related_tables", [])))
+            for row in glossary_source[mask].to_dict("records")
+        ]
+        related_names = tuple(dict.fromkeys(name for _, names in glossary_rows for name in names))
+        allowed_fns: set[str] = set()
+        if related_names:
+            allowed = fetch_authorized_tables(groups, search_options=True, full_names=related_names)
+            if allowed is not None and not allowed.empty:
+                allowed_fns = set(allowed["full_name"])
+        for row, related_tables in glossary_rows:
+            target_table = next((name for name in related_tables if name in allowed_fns), "")
             if not target_table:
                 continue
             parts = target_table.split(".")

@@ -42,7 +42,7 @@ services:
         platform_common: ${PLATFORM_COMMON_SOURCE:-../data-platform-common}
     ports:
       - "127.0.0.1:8501:8501"
-    command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
+    command: ["python", "-m", "src.streamlit_app", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8501/_stcore/health"]
       interval: 5s

@@ -3,15 +3,23 @@
 Provides the main explorer interface for navigating catalogs, schemas, and tables.
 """
 from __future__ import annotations
-import streamlit as st
-import logging
-import html as _html
-from src.i18n import t
-from src.ui.cards._shared import _dq_grade, _render_empty_state
-from src.db.queries import get_catalog_browser_tables
-from src.services.table_api_client import fetch_authorized_published_apis, get_caller_table_api_token
 
-def render_catalog_browser(groups: tuple[str, ...]) -> None:
+from collections.abc import Callable
+import html as _html
+import logging
+
+import streamlit as st
+
+from src.db.queries import get_catalog_browser_tables
+from src.i18n import t
+from src.services.table_api_client import fetch_authorized_published_apis, get_caller_table_api_token
+from src.ui.cards._shared import _dq_grade, _render_empty_state
+from src.ui.fragment_access import render_guarded_fragment
+
+
+def render_catalog_browser(
+    groups: tuple[str, ...], *, access_is_current: Callable[[], bool] | None = None,
+) -> None:
     """Renders the catalog browser UI.
 
     Displays a searchable tree-like structure of catalogs and schemas containing tables
@@ -31,11 +39,23 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
     with st.expander(t("help.catalog_expander")):
         st.markdown(t("help.catalog_content"))
 
+    render_guarded_fragment(lambda: _render_catalog_tree(groups), access_is_current)
+
+
+def _render_catalog_tree(groups: tuple[str, ...]) -> None:
     try:
         all_data = get_catalog_browser_tables(groups)
         if all_data is None or all_data.empty or 'catalog_name' not in all_data.columns:
             _render_empty_state("--", t("catalog.no_catalogs"))
             return
+
+        term = st.text_input(t("catalog.filter_tables"), key="dd_catalog_filter").strip()
+        if term:
+            names = all_data["catalog_name"].str.cat([all_data["schema_name"], all_data["table_name"]], sep=".")
+            all_data = all_data[names.str.contains(term, case=False, regex=False, na=False)]
+            if all_data.empty:
+                _render_empty_state("--", t("catalog.no_matching_tables"))
+                return
 
         catalogs = sorted(all_data['catalog_name'].unique())
 
@@ -62,7 +82,7 @@ def render_catalog_browser(groups: tuple[str, ...]) -> None:
             error_ttl_seconds=15.0,
         )
         for cat in catalogs:
-            with st.expander(f"{cat}", expanded=False):
+            with st.expander(f"{cat}", expanded=bool(term)):
                 schemas = sorted(_schemas_by_cat.get(cat, set()))
 
                 for sch in schemas:

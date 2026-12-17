@@ -89,7 +89,8 @@ def test_search_analytics_track_success():
         at.run()
 
         # Now set search query
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         mock_track.assert_called_once()
         args = mock_track.call_args[0][0]
@@ -123,7 +124,8 @@ def test_search_analytics_track_exception():
         at.run()
 
         # Now set search query
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         # Should not crash the app
         assert not at.exception

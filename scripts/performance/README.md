@@ -28,3 +28,63 @@ For the DuckDB evidence and status benchmark use a separate baseline folder cont
 ```powershell
 python scripts/performance/audit.py --baseline C:\bench\before
 ```
+
+## Browser search on the joint demo
+
+Run from the Dictionary checkout with the development dependencies and Chromium installed.
+For cold measurements, start fresh containers, wait for healthy services and leave both UIs unopened.
+Use the same hostname for both URLs so the demo session cookie works across ports.
+
+```powershell
+python -m playwright install chromium
+python scripts/performance/search_browser.py
+```
+
+The script signs in through the Portal mock API as Finance and opens Search directly.
+It measures navigation to a visible input and Enter to a visible exact table name in milliseconds.
+Dictionary waits for up to ten authorized suggestions before pressing Enter. The result timings exclude typing and the suggestion debounce.
+A repeat run measures warmed services. The queries generate demo analytics.
+Use `--check` to require input under 500 ms, first results under 250 ms and subsequent results under 150 ms.
+Each run gives one sample per step. Compare several runs on the same hardware before drawing conclusions.
+
+Add `--check-fragments` to verify that searches and pagination in both apps, plus Portal's tables filter, finish as Streamlit fragment reruns.
+This uses the English joint demo with at least 26 Finance datasets. Single results that open a detail view and actions that change pages can still trigger a full rerun.
+Use the same Streamlit version as the servers for this check. It reads completion events from the browser's Streamlit WebSocket.
+Run without this flag for timing comparisons to avoid the overhead of decoding frames.
+
+### Joint deployment CI
+
+The joint deployment workflow runs five Chromium samples in fresh browser
+contexts against the same running Compose services. The first sample also
+checks fragment reruns and a Finance dashboard link with `--check-workspaces`.
+Download `browser-search.json` and `service-performance.json` from the
+`joint-deployment-reports` artifact. The browser report includes each sample
+and its p50 and p95. Suggestion timings include the debounce and browser update.
+With five samples, p95 is the slowest sample. The hosted workflow gates behavior
+and event presence. Use `--check` on a stable runner to enforce the demo budgets
+against p95 for input and submitted searches.
+
+### Service telemetry
+
+Portal and Dictionary write `platform.performance.v1` JSON events to stdout
+through `platform-core`. They report operation, elapsed time, failure, item
+count, and response bytes where measured. Query text, identities, table names,
+tokens, and exception messages are excluded from these events.
+
+Collect the events centrally with your existing internal container log
+collector. Filter on `event = platform.performance.v1` and group by
+`operation` and deployment environment. For an on-demand report from the
+joint Compose stack, run this from the Dictionary checkout.
+
+```bash
+docker compose -f compose.joint-demo.yml logs --no-color dd-portal-ui dd-api dd-app |
+  python scripts/performance/collect.py --output service-performance.json
+```
+
+The same collector script accepts prefixed Kubernetes logs on stdin. It emits
+aggregates only. CI checks that events arrive from both services. Production
+retention and dashboards depend on your cluster's internal log collector.
+
+Roll out the updated shared package in both images. Deploy Dictionary API
+before Portal so its bounded Workspace authorization endpoint is available
+when Portal starts making the new requests.

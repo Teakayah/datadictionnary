@@ -9,6 +9,17 @@ Status legend: `[ ]` open · `[~]` in progress · `[x]` done
 
 ## Next steps & Release Status
 
+### Search performance across Data Dictionary and Data Portal
+
+- [ ] **Dictionary repeat searches** — Profile the cost of rechecking permissions and ranking on repeated terms. In a local 2,400-table Chromium run, alternating two terms took a median 98 ms after fragment adoption versus 84 ms before. Investigate reusing rankings only when the current authorized set, catalog generation and metadata revisions still match. Require a regression test for access revoked between identical searches.
+- [x] **Incremental autocomplete** — Replace Dictionary’s full list of authorized table names with bounded, permission-filtered suggestions as the user types. Preserve free-text search, keyboard selection and direct links. Test duplicate names, persona changes and revoked access. Keep Dictionary as the search authority for Portal.
+- [x] **Partial page refresh and lazy loading** — Isolate Dictionary filters, bookmarks and comments, Portal favorites, workspace and admin controls, and Admin Console monitoring. Load lineage and related tables on demand. Recheck session context before partial refreshes.
+- [x] **Workspace authorization cost** — Check the deduplicated table names linked from visible dashboards in batches of up to 100. Reevaluate current catalog grants and hide links if Dictionary is unavailable.
+- [x] **Search observability and CI** — Record separate suggestion and submitted search latencies with a five-sample joint Chromium benchmark. Publish browser timings and aggregate service events in the joint deployment artifact.
+- [ ] **Search performance budgets in CI** — Collect a baseline on a stable runner before enforcing p95 thresholds. Compare query plans before adding indexes.
+- [ ] **Catalog scale tests** — Compare the 2,400-table demo with synthetic 10,000- and 50,000-table catalogs. Measure cold and warm searches for Finance and Admin in both apps. Report p50/p95 for input visibility, first results, repeat searches and pagination, along with response sizes and memory use. Check results against each persona’s authorized set.
+- [ ] **Windows VM deployment check** — Rebuild the joint Docker demo from both checkouts on a clean VM. Run `python scripts/performance/search_browser.py --check` from Dictionary before visiting Overview, then repeat on warm services. Record hardware, image revisions, startup time and browser timings. Target under 500 ms for input visibility, 250 ms for first results and 150 ms for subsequent results.
+
 ### Table Data API Publishing, Catalog Entra ID Permissions, Daily Query Cache & Admin Console Rework
 
 End-to-end redesign of Table Data API publishing, catalog-driven Entra ID authorization, daily refresh query caching with Blue/Green pre-warming, and the unified Admin Console `02 Data APIs` hub across `data-platform-common`, `datadictionnary`, `table-data-api`, and `admin-console`.

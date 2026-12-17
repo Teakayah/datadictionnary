@@ -57,7 +57,7 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for full data-flow diagrams and [`docs/
 pip install -r requirements.txt -r requirements-dev.txt
 cp .env.example .env
 
-ENABLE_MOCK_AUTH=true ENVIRONMENT=development DEMO_DATA=true streamlit run app.py
+ENABLE_MOCK_AUTH=true ENVIRONMENT=development DEMO_DATA=true python -m src.streamlit_app
 ```
 
 ### Showcase with Docker Compose
@@ -103,7 +103,7 @@ Use `docker compose stop` to pause the demo and `docker compose start` to reuse 
 # Fill in DATABRICKS_HOST, DATABRICKS_HTTP_PATH, DATABRICKS_TOKEN,
 # TENANT_ID, CLIENT_ID, CLIENT_SECRET, REDIRECT_URI in .env
 python scripts/sync_metadata.py   # populate local DuckDB cache
-streamlit run app.py
+python -m src.streamlit_app
 ```
 
 ### REST API + MCP server

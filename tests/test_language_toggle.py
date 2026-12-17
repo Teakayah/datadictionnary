@@ -35,7 +35,8 @@ class TestLanguageNavigation:
 
         at = authenticated_app()
         at.run()
-        at.selectbox(key="catalog_search").set_value("customers").run()
+        at.session_state["catalog_search"] = "customers"
+        at.run()
         if any("View details" in b.label for b in at.button):
             next(b for b in at.button if "View details" in b.label).click().run()
         

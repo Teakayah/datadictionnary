@@ -54,3 +54,23 @@ The independent rerun of audit.py used in-memory Redis and a six-column DuckDB s
 | 100000/pending/metrics | 117.22 | 4.73 | 24.8× |
 
 The real Databricks route still bypasses the result cache to preserve caller authorization. No direct warehouse versus API conclusion follows from synthetic cache hits. These results do not measure browser rendering, production Entra authentication or horizontal scaling. Reproduction instructions are in [the benchmark guide](README.md).
+
+## Paired browser search on the 2,400-table demo
+
+Five fresh Chromium contexts signed in as Finance against the same local
+services. The UIs ran locally with loopback HTTPS APIs and TLS Redis. The
+first sample exercised fragment reruns, pagination, keyboard navigation,
+and the Finance Workspace link. With five samples, p95 is the slowest result.
+
+| Metric | Portal p50 / p95 (ms) | Dictionary p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Search input visible | 266 / 572 | 271 / 388 |
+| First search | 64 / 111 | 81 / 107 |
+| Second search | 81 / 86 | 84 / 91 |
+| Repeat search | 57 / 82 | 69 / 92 |
+| First suggestion list | | 228 / 240 |
+
+Submitted searches met the demo budgets. Portal exceeded the 500 ms
+input target on the first visit. Suggestion timing includes the debounce.
+The Finance Workspace requested 10 names and received 379 bytes. The
+same persona's full catalog contained 706 tables and returned 260,930 bytes.

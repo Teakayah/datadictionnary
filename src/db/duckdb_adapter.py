@@ -15,7 +15,7 @@ import threading
 
 import pandas as pd
 
-from src.config import DUCKDB_PATH, USER_DATA_PATH, CATALOG_CACHE
+from src.config import CATALOG_CACHE, DUCKDB_PATH, SCHEMA_CACHE, USER_DATA_PATH, is_demo_mode
 
 
 _db_write_lock = threading.Lock()
@@ -296,6 +296,7 @@ def _get_shared_duckdb_connection(read_only: bool | None = None):
         if _shared_connection is not None:  # re-check after acquiring lock
             return _shared_connection
         import duckdb
+        con = None
         try:
             ext_dir = os.getenv("DUCKDB_EXTENSION_DIRECTORY", "").strip()
             connect_kwargs = {"config": {"extension_directory": ext_dir}} if ext_dir else {}
@@ -316,6 +317,8 @@ def _get_shared_duckdb_connection(read_only: bool | None = None):
             _shared_connection = con
             return con
         except Exception as e:
+            if con is not None:
+                con.close()
             logging.error("Failed to initialize shared DuckDB connection: %s", e)
             return None
 
@@ -464,6 +467,39 @@ def _run_duckdb_query(query, params=None):
     # A separate cursor keeps each request's results attached to its own query.
     with conn.cursor() as cursor:
         return cursor.execute(query, params).fetchdf()
+
+
+def warm_search_catalog(*, required: bool = False) -> None:
+    """Open the local search connection and verify its core catalog tables are readable."""
+    if not required and (is_demo_mode() or not DUCKDB_PATH):
+        return
+    if not _duckdb_available():
+        raise CatalogUnavailableError("The local catalog file is unavailable.")
+    if required and (not USER_DATA_PATH or not os.path.isfile(USER_DATA_PATH)):
+        raise CatalogUnavailableError("The local user-data file is unavailable.")
+    connection = _get_shared_duckdb_connection()
+    if connection is None:
+        raise CatalogUnavailableError("The local catalog could not be opened.")
+
+    catalog = f"{CATALOG_CACHE}.{SCHEMA_CACHE}"
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f"""
+                SELECT
+                    (SELECT full_name FROM {catalog}.tables_metadata LIMIT 1),
+                    (SELECT table_full_name FROM {catalog}.columns_metadata LIMIT 1),
+                    (SELECT principal FROM {catalog}.permissions_cache LIMIT 1),
+                    (SELECT table_full_name FROM {catalog}.data_quality_cache LIMIT 1),
+                    (SELECT table_full_name FROM user_data.table_metadata_overrides LIMIT 1),
+                    (SELECT table_full_name FROM user_data.business_name_overrides LIMIT 1)
+            """).fetchdf()  # nosec B608
+    except Exception:
+        # Let the next readiness probe attach a replacement snapshot. Existing
+        # callers retain their connection until their request finishes.
+        with _db_write_lock:
+            if _shared_connection is connection:
+                _clear_shared_duckdb_connection()
+        raise
 
 
 def get_user_data_adapter():

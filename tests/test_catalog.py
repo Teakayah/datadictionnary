@@ -117,6 +117,13 @@ def test_catalog_browser_normal(mock_get_tables):
     assert "settings" in button_labels
     assert "events" in button_labels
 
+    at.text_input(key="dd_catalog_filter").set_value("MAIN.internal").run()
+    assert [button.label for button in at.button] == ["settings"]
+
+    at.text_input(key="dd_catalog_filter").set_value(".*").run()
+    assert not at.button
+    assert any("No tables match this filter." in message.value for message in at.markdown)
+
 @patch("src.pages.catalog.get_catalog_browser_tables")
 def test_catalog_browser_empty(mock_get_tables):
     # Arrange: empty dataframe

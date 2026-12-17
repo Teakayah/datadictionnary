@@ -4,19 +4,23 @@ from __future__ import annotations
 
 # search_detail resolves these explicit re-exports on this module at render time.
 import html as _html
+import hashlib
 import logging
 import os as os
+from collections.abc import Callable
 from urllib.parse import quote as quote
 
 import pandas as _pd
+from platform_core.performance import Operation, measure
 import streamlit as st
 import streamlit.components.v1 as components  # noqa: F401 - kept for test patches
 
 from src.config import CATALOG_CACHE as CATALOG_CACHE, SCHEMA_CACHE as SCHEMA_CACHE, MAX_BUSINESS_NAME_LEN as MAX_BUSINESS_NAME_LEN
 from src.i18n import t, get_current_locale as get_current_locale
 from src.db.queries import (
-    get_authorized_tables, search_all_metadata,
+    fetch_authorized_tables as get_authorized_tables, find_datasets as search_all_metadata,
     get_multi_hop_lineage as get_multi_hop_lineage, run_query as run_query, export_schema_to_csv as export_schema_to_csv,
+    suggest_authorized_tables,
 )
 from src.analytics import SearchEvent, track_search
 from src.audit import get_column_overrides as get_column_overrides, get_table_columns as get_table_columns
@@ -35,6 +39,8 @@ from src.ui.lineage import (
     render_lineage_graph as render_lineage_graph,
 )
 from src.ui.cards._shared import _render_empty_state
+from src.ui.fragment_access import fragment_access_guard
+from src.ui.search_autocomplete import autocomplete_request, render_autocomplete, render_suggestion_transport
 from src.services.table_api_client import (
     fetch_authorized_published_apis as fetch_authorized_published_apis,
     get_caller_table_api_token as get_caller_table_api_token,
@@ -106,7 +112,7 @@ def _match_row_by_full_name(df: _pd.DataFrame | None, target_fn: str) -> _pd.Ser
 
 def _resolve_selected_table_row(
     nav_target: str | None,
-    results: _pd.DataFrame,
+    results: _pd.DataFrame | None,
     all_tables: _pd.DataFrame | None,
 ) -> tuple[_pd.Series | None, str | None]:
     """Resolve ``nav_target`` to a metadata row and canonical ``full_name``.
@@ -119,6 +125,8 @@ def _resolve_selected_table_row(
     """
     if not nav_target:
         return None, None
+    if results is None:
+        results = _pd.DataFrame()
     table_results = (
         results[results["match_type"].to_numpy() == "Table"]
         if "match_type" in results.columns
@@ -255,23 +263,23 @@ def _apply_facets_and_paginate(
             )
         )
     with p_col_prev:
-        if st.button(
+        st.button(
             t("search.prev_page"),
             key=f"{key_prefix}_prev_page",
             disabled=(current_page <= 1),
             use_container_width=True,
-        ):
-            st.session_state[page_key] = current_page - 1
-            st.rerun()
+            on_click=st.session_state.update,
+            args=({page_key: current_page - 1},),
+        )
     with p_col_next:
-        if st.button(
+        st.button(
             t("search.next_page"),
             key=f"{key_prefix}_next_page",
             disabled=(current_page >= total_pages),
             use_container_width=True,
-        ):
-            st.session_state[page_key] = current_page + 1
-            st.rerun()
+            on_click=st.session_state.update,
+            args=({page_key: current_page + 1},),
+        )
 
     return filtered.iloc[start_idx:end_idx], total_filtered
 
@@ -400,9 +408,8 @@ def _render_group_browse_results(
 
 def _single_authorized_result_fn(
     results: _pd.DataFrame,
-    auth_full_names: set[str],
 ) -> str | None:
-    """Return the sole authorized table full_name when search results match exactly one table."""
+    """Return the full name when search results refer to exactly one table."""
     if results is None or results.empty or "full_name" not in results.columns:
         return None
     unique_fns: list[str] = []
@@ -417,7 +424,7 @@ def _single_authorized_result_fn(
         unique_fns.append(fn)
         if len(unique_fns) > 1:
             return None
-    if len(unique_fns) == 1 and unique_fns[0] in auth_full_names:
+    if len(unique_fns) == 1:
         return unique_fns[0]
     return None
 
@@ -427,11 +434,36 @@ def _render_search_hits(
     query_groups: tuple,
     all_tables: _pd.DataFrame | None,
     auth_full_names: set[str],
+    *,
+    results_only: bool = False,
 ) -> None:
     """Execute metadata search, track analytics, and render cards or detail view."""
     try:
         with st.spinner(t("common.loading")):
-            results = search_all_metadata(search_query, query_groups)
+            with measure(Operation.DICTIONARY_SEARCH) as sample:
+                results = search_all_metadata(search_query, query_groups)
+                sample.failed = results is None
+                sample.items = 0 if results is None else len(results)
+
+        nav_target = st.session_state.get("_dd_sticky_nav")
+        selected_row, selected_fn = _resolve_selected_table_row(nav_target, results, all_tables)
+        if nav_target and selected_fn not in auth_full_names:
+            selected_row, selected_fn = None, None
+            st.session_state.pop("_dd_sticky_nav", None)
+            st.query_params.pop("table", None)
+        if selected_row is None and st.session_state.get("_dd_auto_open_dismissed") != search_query:
+            auto_fn = _single_authorized_result_fn(results)
+            if auto_fn is not None:
+                table = _match_row_by_full_name(get_authorized_tables(query_groups, full_names=(auto_fn,)), auto_fn)
+                if table is not None:
+                    selected_row, selected_fn = _resolve_selected_table_row(
+                        auto_fn, results, _pd.DataFrame([table])
+                    )
+                    st.session_state["_dd_sticky_nav"] = auto_fn
+        if selected_row is not None and selected_fn is not None and results_only:
+            # The full detail run records the search and renders the detail controls.
+            st.rerun()
+            return
 
         try:
             res_count = len(results) if results is not None else 0
@@ -443,18 +475,9 @@ def _render_search_hits(
         except Exception as ae:
             logging.warning("Failed to track search analytics: %s", ae)
 
-        if results is None or results.empty:
+        if selected_row is None and (results is None or results.empty):
             _render_empty_state("--", t("search.no_results", query=search_query))
             return
-
-        nav_target = st.session_state.get("_dd_sticky_nav")
-        selected_row, selected_fn = _resolve_selected_table_row(nav_target, results, all_tables)
-        if selected_row is None and st.session_state.get("_dd_auto_open_dismissed") != search_query:
-            auto_fn = _single_authorized_result_fn(results, auth_full_names)
-            if auto_fn is not None:
-                selected_row, selected_fn = _resolve_selected_table_row(auto_fn, results, all_tables)
-                if selected_row is not None and selected_fn is not None:
-                    st.session_state["_dd_sticky_nav"] = selected_fn
 
         if selected_row is None:
             def _s(v):
@@ -478,7 +501,10 @@ def _render_search_hits(
                         _render_result_card(fn, _s(sr.get("name")), _s(sr.get("description")), _s(sr.get("match_type")), _s(sr.get("dq_score", "")))
                     with btn_col:
                         if st.button(t("search.view_details_btn"), key=f"view_{fn}_{sr_i}", help=t("search.view_details_help"), use_container_width=True):
-                            if fn in auth_full_names:
+                            visible = get_authorized_tables(
+                                query_groups, full_names=(fn,), search_options=True
+                            )
+                            if _match_row_by_full_name(visible, fn) is not None:
                                 st.session_state.pop("_dd_auto_open_dismissed", None)
                                 st.session_state["_dd_sticky_nav"] = fn
                                 st.query_params["tab"] = "search"
@@ -503,57 +529,122 @@ def _render_search_hits(
         st.error(t("detail.load_error"))
 
 
-def render_search_page(query_groups: tuple) -> None:
+def render_search_page(
+    query_groups: tuple, *, access_is_current: Callable[[], bool] | None = None,
+) -> None:
+    """Use a fragment for catalog search interactions while detail stays in the main app."""
+    if (
+        access_is_current is None or st.query_params.get("table")
+        or st.session_state.get("dd_nav_select") or st.session_state.get("_dd_sticky_nav")
+        or st.session_state.get("group_filter")
+    ):
+        _render_search_page(query_groups, access_is_current=access_is_current)
+        return
+
+    first_render = True
+
+    @st.fragment
+    def search_fragment() -> None:
+        nonlocal first_render
+        if not first_render and not access_is_current():
+            st.rerun()
+            return
+        first_render = False
+        _render_search_page(query_groups, results_only=True, access_is_current=access_is_current)
+
+    search_fragment()
+
+
+def _render_search_suggestions(
+    key: str, query_groups: tuple, access_is_current: Callable[[], bool] | None,
+) -> None:
+    first_render = True
+
+    @st.fragment
+    def suggestion_fragment() -> None:
+        nonlocal first_render
+        if not first_render and access_is_current is not None and not access_is_current():
+            st.rerun()
+            return
+        action, text, request_id = autocomplete_request(key) if not first_render else ("", "", None)
+        first_render = False
+        suggestions: list[dict[str, str]] = []
+        if action == "suggest" and request_id is not None:
+            try:
+                with measure(Operation.SUGGEST) as sample:
+                    suggestions = suggest_authorized_tables(text, query_groups)
+                    sample.items = len(suggestions)
+            except Exception:
+                logging.exception("Error querying authorized table suggestions")
+        with st.container(key="dd_search_suggestion_transport"):
+            render_suggestion_transport(key, request_id, suggestions)
+
+    suggestion_fragment()
+
+
+def _render_search_page(
+    query_groups: tuple, *, results_only: bool = False, access_is_current: Callable[[], bool] | None = None,
+) -> None:
     """Render the search tab: hero, search box, result cards, and table detail panel."""
     active_group = st.session_state.get("group_filter")
+    identity = st.session_state.get("user_oid") or st.session_state.get("user_email")
+    scope = hashlib.sha256(repr((identity, sorted(query_groups))).encode()).hexdigest()[:16]
+    mode = "results" if results_only else "detail"
+    autocomplete_key = f"dd_catalog_autocomplete_{scope}"
+    suggestions_key = f"dd_catalog_suggestions_{mode}_{scope}"
+    action, text, request_id = autocomplete_request(autocomplete_key)
+    if action == "submit":
+        st.session_state["catalog_search"] = text
+    search_query = st.session_state.get("catalog_search")
+    linked_table = st.query_params.get("table")
+    navigation = st.session_state.get("dd_nav_select") or st.session_state.get("_dd_sticky_nav")
+    selected_option = text if action == "select" else ""
+    target = selected_option or navigation or linked_table
 
+    all_tables = None
+    auth_full_names: set[str] = set()
+    load_error = False
     try:
-        all_tables = get_authorized_tables(query_groups)
-        auth_full_names = set(all_tables["full_name"].unique()) if all_tables is not None and not all_tables.empty else set()
+        if target:
+            all_tables = get_authorized_tables(query_groups, full_names=(target,))
+        elif active_group and not search_query:
+            all_tables = get_authorized_tables(query_groups)
+        elif not search_query:
+            all_tables = get_authorized_tables(query_groups, search_options=True, limit=1)
+        if all_tables is not None and not all_tables.empty:
+            auth_full_names = set(all_tables["full_name"].dropna())
     except Exception as e:
         logging.error("Error querying authorized tables: %s", e, exc_info=True)
-        all_tables = None
-        auth_full_names = set()
+        load_error = True
 
     _render_search_hero_and_help()
 
-    linked_table = st.query_params.get("table")
-    if linked_table and "dd_nav_select" not in st.session_state and "_dd_sticky_nav" not in st.session_state:
+    if linked_table and not navigation and not selected_option:
         _handle_direct_linked_table(linked_table, all_tables, auth_full_names, query_groups)
         return
 
+    if selected_option and selected_option in auth_full_names:
+        st.session_state["dd_search_override"] = selected_option
+        st.session_state["dd_nav_select"] = selected_option
     _sync_search_navigation_state(auth_full_names)
+    search_query = st.session_state.get("catalog_search")
 
     if active_group:
         _render_active_group_banner(active_group)
 
-    if all_tables is None:
+    if load_error:
         st.error(t("search.load_error"))
-        table_options = []
-    elif all_tables.empty:
+    elif selected_option and selected_option not in auth_full_names:
+        st.error(t("detail.unauthorized"))
+    elif not target and all_tables is not None and all_tables.empty:
         _render_empty_state("--", t("search.no_access"))
-        table_options = []
-    else:
-        table_options = (
-            sorted(all_tables["table_name"].unique())
-            if "table_name" in all_tables.columns
-            else []
-        )
 
-    active_query = st.session_state.get("catalog_search")
-    if isinstance(active_query, str) and active_query and active_query not in table_options:
-        table_options = [active_query, *table_options]
-
-    search_query = st.selectbox(
-        t("common.search"),
-        options=table_options,
-        index=None,
-        placeholder=t("search.placeholder"),
-        label_visibility="collapsed",
-        key="catalog_search",
-        help=t("search.start_typing"),
-        accept_new_options=True,
-    )
+    render_autocomplete(autocomplete_key, search_query or "", suggestions_key, request_id)
+    detail_name = st.session_state.get("_dd_sticky_nav")
+    suggestion_guard = access_is_current
+    if access_is_current is not None and detail_name in auth_full_names:
+        suggestion_guard = fragment_access_guard("search", table=detail_name)
+    _render_search_suggestions(suggestions_key, query_groups, suggestion_guard)
 
     prev_query = st.session_state.get("_dd_current_search_query")
     if prev_query is not None and prev_query != search_query:
@@ -569,7 +660,7 @@ def render_search_page(query_groups: tuple) -> None:
         _render_group_browse_results(active_group, all_tables, auth_full_names)
 
     if search_query:
-        _render_search_hits(search_query, query_groups, all_tables, auth_full_names)
+        _render_search_hits(search_query, query_groups, all_tables, auth_full_names, results_only=results_only)
     else:
         st.markdown(
             f'<p style="font-family:var(--font-sans);font-size:15px;color:var(--ink-60);margin-top:8px">'

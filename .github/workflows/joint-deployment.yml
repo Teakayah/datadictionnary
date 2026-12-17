@@ -120,6 +120,7 @@ jobs:
             fi
           done
       - name: Build and check the joint Compose demo
+        id: joint_compose
         run: |
           docker compose -f compose.joint-demo.yml config -q
           docker compose -f compose.joint-demo.yml up --build --wait --wait-timeout 600
@@ -130,11 +131,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Verify the joint sign-in in Chromium
+      - name: Install the joint browser test dependencies
         run: |
-          python -m pip install 'playwright==1.58.0'
+          streamlit_pin="$(grep '^streamlit==' ../data-platform-common/constraints/platform-constraints.txt)"
+          python -m pip install 'playwright==1.58.0' "$streamlit_pin"
           python -m playwright install --with-deps chromium
-          python scripts/check_demo_handoff_browser.py
+      - name: Benchmark search and check Workspace links in Chromium
+        run: |
+          python scripts/performance/search_browser.py --check-fragments --check-workspaces --samples 5 \
+            --output "$RUNNER_TEMP/joint-reports/browser-search.json"
+      - name: Collect cross-service performance metrics
+        if: always() && steps.joint_compose.outcome == 'success'
+        run: |
+          docker compose -f compose.joint-demo.yml logs --no-color dd-portal-ui dd-api dd-app |
+            python scripts/performance/collect.py --output "$RUNNER_TEMP/joint-reports/service-performance.json" \
+              --require portal.search --require portal.workspace_access --require dictionary.workspace_access \
+              --require dictionary.search --require dictionary.suggest
+      - name: Verify the joint sign-in in Chromium
+        run: python scripts/check_demo_handoff_browser.py
       - name: Recreate the apps with the existing catalog
         run: |
           docker compose -f compose.joint-demo.yml down

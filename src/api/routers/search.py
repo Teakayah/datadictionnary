@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from platform_core.performance import Operation, measure
 
 from src.api import queries
 from src.api.auth import AuthenticatedUser
@@ -34,7 +35,10 @@ async def search_datasets(
         return cached
 
     try:
-        datasets = await asyncio.to_thread(find_datasets, query, groups)
+        with measure(Operation.RANK) as sample:
+            datasets = await asyncio.to_thread(find_datasets, query, groups)
+            sample.failed = datasets is None
+            sample.items = 0 if datasets is None else len(datasets)
     except CatalogUnavailableError as exc:
         raise HTTPException(status_code=503, detail="Catalog unavailable") from exc
     if datasets is None:

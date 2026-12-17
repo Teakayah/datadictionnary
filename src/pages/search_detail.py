@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import html as _html
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import pandas as _pd
-import streamlit as st
+
+from src.db.queries import fetch_authorized_tables
+from src.ui.fragment_access import fragment_access_guard, render_guarded_fragment, rerun_region
 
 _SELECT_PRIVILEGES = frozenset({"SELECT", "ALL PRIVILEGES", "ALL_PRIVILEGES", "OWNER"})
 
@@ -21,15 +24,18 @@ def _render_comment_form(
     steward: str,
     key_suffix: str,
     parent_comment_id: str = None,
+    *,
+    rerun: Callable[[], None] | None = None,
 ) -> None:
     """Render a text-area + Send/Cancel for a new comment or reply."""
     s = _s()
+    refresh = rerun or s.st.rerun
     _open_key = f"dd_comment_open_{key_suffix}"
     if not s.st.session_state.get(_open_key):
         _label = s.t("comment.reply") if parent_comment_id else s.t("comment.leave_a_comment")
         if s.st.button(_label, key=f"dd_comment_btn_{key_suffix}", help=s.t("help.btn_leave_comment"), type="primary"):
             s.st.session_state[_open_key] = True
-            s.st.rerun()
+            refresh()
     else:
         _placeholder = s.t("comment.placeholder_reply") if parent_comment_id else s.t("comment.placeholder_new")
         _inp = s.st.text_area(
@@ -52,7 +58,7 @@ def _render_comment_form(
                             )
                             s.st.session_state.pop(_open_key, None)
                             s.st.toast(s.t("common.saved"))
-                            s.st.rerun()
+                            refresh()
                         except Exception as exc:
                             s.logging.error("Failed to save comment for %s: %s", full_name, exc, exc_info=True)
                             s.st.error(s.t("common.error"))
@@ -61,7 +67,7 @@ def _render_comment_form(
         with _cc:
             if s.st.button(s.t("comment.cancel"), key=f"dd_comment_cancel_{key_suffix}", help=s.t("help.btn_cancel_comment"), use_container_width=True):
                 s.st.session_state.pop(_open_key, None)
-                s.st.rerun()
+                refresh()
         if not steward and not parent_comment_id:
             s.st.markdown(
                 f'<p class="dd-comment-no-steward">{s.t("comment.no_steward")}</p>',
@@ -102,6 +108,8 @@ def _toggle_bookmark(
     session_key: str,
     pref_kind: str,
     is_bookmarked: bool,
+    *,
+    rerun: Callable[[], None] | None = None,
 ) -> None:
     """Toggle a table or column bookmark and persist the preference."""
     s = _s()
@@ -114,7 +122,20 @@ def _toggle_bookmark(
         items.add(item_id)
         s._pref_upsert(item_id, pref_kind)
         s.st.toast(s.t("personalization.bookmark_added"))
-    s.st.rerun()
+    s.st.session_state[session_key] = items
+    (rerun or s.st.rerun)()
+
+
+def _render_table_bookmark(full_name: str, *, rerun: Callable[[], None] | None = None) -> None:
+    s = _s()
+    is_bk = full_name in s.st.session_state.get("bookmarks", set())
+    if s.st.button(
+        "★" if is_bk else "☆",
+        key=f"bk_{full_name}",
+        help=s.t("personalization.remove_bookmark") if is_bk else s.t("personalization.add_bookmark"),
+        use_container_width=True,
+    ):
+        s._toggle_bookmark(full_name, "bookmarks", "bookmark", is_bk, rerun=rerun)
 
 
 def _render_detail_header(
@@ -124,6 +145,7 @@ def _render_detail_header(
     steward_email: str | None = None,
     cols_df: _pd.DataFrame | None = None,
     col_overrides: dict | None = None,
+    access_is_current: Callable[[], bool] | None = None,
 ) -> None:
     """Render detail header, DQ badge, editor trigger, bookmark, and recent view tracking."""
     s = _s()
@@ -200,18 +222,11 @@ def _render_detail_header(
                 current_def_fr=str(row.get("business_definition_fr", "") or ""),
             )
 
-    is_bk = full_name in s.st.session_state.get("bookmarks", set())
     c_code, c_bk = s.st.columns([11, 1], gap="small")
     with c_code:
         s.st.code(full_name, language=None)
     with c_bk:
-        if s.st.button(
-            "★" if is_bk else "☆",
-            key=f"bk_{full_name}",
-            help=s.t("personalization.remove_bookmark") if is_bk else s.t("personalization.add_bookmark"),
-            use_container_width=True,
-        ):
-            s._toggle_bookmark(full_name, "bookmarks", "bookmark", is_bk)
+        render_guarded_fragment(lambda: _render_table_bookmark(full_name, rerun=rerun_region), access_is_current)
 
     rv = s.st.session_state.get("recent_views", [])
     if not rv or rv[0] != full_name:
@@ -287,9 +302,10 @@ def _render_preview_button(full_name: str) -> None:
         s.render_data_sample(full_name)
 
 
-_render_preview_button_fragment = (
-    st.fragment(_render_preview_button) if hasattr(st, "fragment") else _render_preview_button
-)
+def _render_preview_button_fragment(
+    full_name: str, *, access_is_current: Callable[[], bool] | None = None,
+) -> None:
+    render_guarded_fragment(lambda: _render_preview_button(full_name), access_is_current)
 
 
 def _render_detail_columns(
@@ -298,6 +314,7 @@ def _render_detail_columns(
     *,
     cols: _pd.DataFrame | None = None,
     col_overrides: dict | None = None,
+    access_is_current: Callable[[], bool] | None = None,
 ) -> None:
     """Render preview/export buttons and the column definitions list."""
     s = _s()
@@ -309,7 +326,7 @@ def _render_detail_columns(
 
     c_preview, c_export = s.st.columns(2, gap="small")
     with c_preview:
-        s._render_preview_button_fragment(full_name)
+        s._render_preview_button_fragment(full_name, access_is_current=access_is_current)
     with c_export:
         if n_cols > 0:
             s.st.download_button(
@@ -398,7 +415,9 @@ def _render_detail_columns(
             s._render_column_edit_form(full_name, cname, edit_key, col_biz, col_def, override)
 
 
-def _render_detail_comments(full_name: str, *, steward_email: str | None = None) -> None:
+def _render_detail_comments(
+    full_name: str, *, steward_email: str | None = None, rerun: Callable[[], None] | None = None,
+) -> None:
     """Render the threaded comments section and comment/reply forms."""
     from src.i18n import format_date, format_number
 
@@ -438,10 +457,10 @@ def _render_detail_comments(full_name: str, *, steward_email: str | None = None)
                 )
         _, reply_form_col = s.st.columns([1, 11])
         with reply_form_col:
-            s._render_comment_form(full_name, steward_email, f"{full_name}_{cid}", cid)
+            s._render_comment_form(full_name, steward_email, f"{full_name}_{cid}", cid, rerun=rerun)
 
     s.st.markdown('<div style="margin-top: 12px;"></div>', unsafe_allow_html=True)
-    s._render_comment_form(full_name, steward_email, full_name)
+    s._render_comment_form(full_name, steward_email, full_name, rerun=rerun)
 
 
 def _load_detail_grants(full_name: str, query_groups: tuple):
@@ -704,6 +723,22 @@ def _render_detail_lineage_and_related(row: _pd.Series, full_name: str, query_gr
         s._render_table_card_grid(rel_items, key_prefix="rel")
 
 
+def _detail_access_guard(full_name: str, query_groups: tuple) -> Callable[[], bool]:
+    context_is_current = fragment_access_guard("search", table=full_name)
+
+    def access_is_current() -> bool:
+        if not context_is_current():
+            return False
+        try:
+            visible = fetch_authorized_tables(query_groups, full_names=(full_name,), search_options=True)
+        except Exception:
+            _s().logging.exception("Could not recheck access to %s", full_name)
+            return False
+        return bool(visible is not None and "full_name" in visible.columns and visible["full_name"].eq(full_name).any())
+
+    return access_is_current
+
+
 def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -> None:
     """Render the two-column table detail panel (main + side)."""
     s = _s()
@@ -723,6 +758,7 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
     cols_df = s.get_table_columns(full_name)
     col_overrides = s.get_column_overrides(full_name)
     steward_email = s.get_table_steward(full_name)
+    access_is_current = _detail_access_guard(full_name, query_groups)
     col_main, col_side = s.st.columns([7, 5], gap="large")
     with col_main:
         s._render_detail_header(
@@ -731,9 +767,15 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
             steward_email=steward_email,
             cols_df=cols_df,
             col_overrides=col_overrides,
+            access_is_current=access_is_current,
         )
-        s._render_detail_columns(row, full_name, cols=cols_df, col_overrides=col_overrides)
-        s._render_detail_comments(full_name, steward_email=steward_email)
+        s._render_detail_columns(
+            row, full_name, cols=cols_df, col_overrides=col_overrides, access_is_current=access_is_current,
+        )
+        render_guarded_fragment(
+            lambda: s._render_detail_comments(full_name, steward_email=steward_email, rerun=rerun_region),
+            access_is_current,
+        )
     with col_side:
         s.render_table_api_section(
             full_name,
@@ -743,4 +785,5 @@ def _render_detail_panel(row: _pd.Series, full_name: str, query_groups: tuple) -
         )
         s._render_detail_grants(full_name, query_groups, grants=grants)
         s._render_detail_downstream_impact(full_name, query_groups)
-        s._render_detail_lineage_and_related(row, full_name, query_groups)
+        if s.st.toggle(s.t("detail.show_lineage"), key=f"dd_show_lineage_{full_name}"):
+            s._render_detail_lineage_and_related(row, full_name, query_groups)

@@ -9,15 +9,17 @@ from urllib.parse import urlencode
 from pathlib import Path
 from platform_ui.chrome import append_theme_query_param, build_header_observer_js, format_brand_title
 from platform_ui.icons import get_favicon_data_uri
-from src.auth import apply_demo_persona, check_auth, is_admin, is_pipeline_user, render_signin_page, sign_out  # noqa: E402
+from src.auth import (  # noqa: E402
+    apply_demo_persona, check_auth, is_admin, is_pipeline_user, render_signin_page, sign_out,
+)
 from src.demo.handoff import (  # noqa: E402
-    SESSION_COOKIE,
     pop_demo_session_theme,
     redeem_demo_handoff,
     resolve_demo_session,
     was_last_exchange_transient_error,
 )
 from src.demo.personas import DEMO_PERSONAS  # noqa: E402
+from src.ui.fragment_access import demo_session_ids, demo_session_recently_verified, fragment_access_guard
 from src.ui.header import render_header, render_footer, LOGO_MARK_SVG  # noqa: E402
 
 # ── Internationalisation (i18n) ───────────────────────────────────────────────
@@ -50,6 +52,7 @@ st.set_page_config(
     layout="wide",
 )
 
+
 # Resolve demo handoff / shared session BEFORE render_css() so Portal theme applies on first pass without st.rerun().
 _handoff_url = ""
 _public_portal_url = ""
@@ -57,26 +60,9 @@ _handoff_failed = False
 if ENABLE_MOCK_AUTH and ENVIRONMENT == "development":
     _handoff_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_URL", "").strip()
     _public_portal_url = os.getenv("DD_DEMO_HANDOFF_PORTAL_PUBLIC_URL", "").strip()
-    _raw_cookie_session = st.context.cookies.get(SESSION_COOKIE, "") if _handoff_url else ""
-    _cookie_session = (
-        _raw_cookie_session
-        if isinstance(_raw_cookie_session, str) and _raw_cookie_session.startswith("demo-session-")
-        else ""
-    )
-    _browser_session = (
-        _cookie_session or st.session_state.get("_dd_demo_shared_session", "")
-    ) if _handoff_url else ""
-    if _browser_session == st.session_state.get("_dd_demo_signed_out"):
-        _browser_session = ""
+    _cookie_session, _browser_session = demo_session_ids() if _handoff_url else ("", "")
     _has_handoff = _handoff_url and "demo_handoff" in st.query_params
-    _now_mono = time.monotonic()
-    _already_verified = bool(
-        _browser_session
-        and not _has_handoff
-        and st.session_state.get("authenticated")
-        and st.session_state.get("_dd_demo_shared_session") == _browser_session
-        and (_now_mono - float(st.session_state.get("_dd_demo_session_verified_at") or 0.0)) < 30.0
-    )
+    _already_verified = not _has_handoff and demo_session_recently_verified(_browser_session)
     if _already_verified:
         _shared_persona = None
     else:
@@ -279,15 +265,18 @@ if _prev_tab is not None and _prev_tab != current_tab:
 st.session_state["_dd_current_tab"] = current_tab
 
 if current_tab == "search":
-    render_search_page(groups if st.query_params.get("table") else query_groups)
+    render_search_page(
+        groups if st.query_params.get("table") else query_groups,
+        access_is_current=fragment_access_guard("search"),
+    )
 elif current_tab == "catalog":
-    render_catalog_browser(groups)
+    render_catalog_browser(groups, access_is_current=fragment_access_guard("catalog"))
 elif current_tab == "glossary":
     render_glossary(query_groups)
 elif current_tab == "discovery":
     render_discovery(query_groups)
 elif current_tab == "health":
-    render_health(groups)
+    render_health(groups, access_is_current=fragment_access_guard("health"))
 elif current_tab == "pipelines":
     render_pipelines_page()
 elif current_tab == "admin":

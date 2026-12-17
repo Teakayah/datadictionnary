@@ -9,6 +9,7 @@ while maintaining row-level access control.
 """
 
 from __future__ import annotations
+from collections.abc import Callable
 import html as _html
 
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from src.config import CATALOG_CACHE, SCHEMA_CACHE, is_demo_mode
 from src.db.queries import _demo_visible_catalog_tables, _visible_catalog_tables, run_query
 from src.i18n import t, format_number
 from src.personalization import is_power_user
+from src.ui.fragment_access import render_guarded_fragment
 
 @dataclass
 class HealthMetrics:
@@ -136,6 +138,17 @@ def _render_schema_coverage(schema_stats: pd.DataFrame):
         return
 
     stats = schema_stats.copy()
+    if "catalog_name" in stats.columns:
+        catalogs = sorted(stats["catalog_name"].unique())
+        if len(catalogs) > 1:
+            selected = st.selectbox(
+                t("health.filter_catalog"),
+                options=[None, *catalogs],
+                format_func=lambda catalog: t("health.all_catalogs") if catalog is None else catalog,
+                key="dd_health_catalog",
+            )
+            if selected in catalogs:
+                stats = stats[stats["catalog_name"] == selected].copy()
     stats['coverage'] = (stats['described'] / stats['total'] * 100).round(0)
 
     st.dataframe(
@@ -184,7 +197,7 @@ def _render_priority_actions(undocumented: pd.DataFrame):
         st.success(t("health.all_documented"))
 
 
-def render_health(groups: tuple):
+def render_health(groups: tuple, *, access_is_current: Callable[[], bool] | None = None):
     st.markdown(f'''
     <div class="dd-search-hero">
       <div class="dd-eyebrow">{_html.escape(t("health.title"))}</div>
@@ -197,6 +210,10 @@ def render_health(groups: tuple):
         _priority_note = t("help.health_priority_editor") if is_power_user() else t("help.health_priority_viewer")
         st.markdown(t("help.health_content", note=_priority_note))
 
+    render_guarded_fragment(lambda: _render_health_dashboard(groups), access_is_current)
+
+
+def _render_health_dashboard(groups: tuple) -> None:
     try:
         # 1. Fetch all metrics via SQL push-down
         schema_stats = _get_table_health_stats(groups)

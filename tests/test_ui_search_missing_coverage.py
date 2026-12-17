@@ -141,7 +141,9 @@ def test_search_lineage_expand_and_metadata_edit_coverage():
          patch("src.pages.search.t", side_effect=lambda k, **kw: k):
 
         at.run()
+        mock_graph.assert_not_called()
 
+        at.toggle(key="dd_show_lineage_main.sales.orders").set_value(True).run()
         mock_graph.assert_called_once()
         assert mock_graph.call_args.kwargs["full_name"] == "main.sales.orders"
 

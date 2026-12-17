@@ -325,6 +325,7 @@ def test_search_related_open_button_click():
     at.session_state["bookmarks"] = {"main.sales.orders"}
     at.run()
 
+    at.toggle(key="dd_show_lineage_main.sales.orders").set_value(True).run()
     rel_btn = next((b for b in at.button if b.key.startswith("rel_main.sales.customers_")), None)
     assert rel_btn is not None
     with patch("streamlit.rerun"):
@@ -650,7 +651,8 @@ def test_search_comments_replies_render():
          patch("src.pages.search.track_search"):
 
         at.run()
-        at.selectbox(key="catalog_search").set_value("orders").run()
+        at.session_state["catalog_search"] = "orders"
+        at.run()
 
         # Single authorized result auto-opens detail panel directly with comments & replies
         markdown_values = [m.value for m in at.markdown]
